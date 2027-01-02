@@ -6472,6 +6472,17 @@ func putRefSite(tbl: in SymbolTable, node: in Int, site: in RefSite): Unit {
   tbl.refByNode.add(node, site)
 }
 
+// `callee` is called, so resolving its name is not a function value.
+func noteCalleeRef(tbl: in SymbolTable, callee: in Expr): Unit {
+  if callee.nodeId != 0 and not tbl.funcRefCallees.containsKey(callee.nodeId) {
+    tbl.funcRefCallees.add(callee.nodeId, true)
+  }
+}
+
+// An unnumbered expression is another package's, checked for function values
+// when that package was.
+func isCalleeRef(tbl: in SymbolTable, node: in Int): Bool = node == 0 or tbl.funcRefCallees.containsKey(node)
+
 // A non-generic function used as a value, under the reference's `NodeId`.
 func recordFuncRefNode(tbl: in SymbolTable, node: in Int, sig: in ResolvedSignature, name: in String): Unit {
   if node <= 0 or sig.generics.count > 0 {
@@ -7988,9 +7999,8 @@ func symTablePackageHasMember(tbl: in SymbolTable, pkg: in String, name: in Stri
 
 // ─── Cross-package function values (D-progress-963) ─────────────────────────
 // A reference to another package's function used as a value (`f = Pkg.fn`,
-// or a bare imported `fn`) is recorded as a `FuncRefSite` and rewritten by
-// `Lyric.Tir.Build` into the typed forwarding lambda
-// `{ p0: T0, ... -> Pkg.fn(p0, ...) }`, which every backend already lowers.
+// or a bare imported `fn`) is recorded under its node (`recordFuncRefNode`)
+// for `Lyric.Tir.Build`.
 func dottedSegsTc(s: in String): List[String] {
   val acc: List[String] = newList()
   var start = 0
@@ -8211,15 +8221,10 @@ func typeExprsForRefV(
   Some(value = acc)
 }
 
-// Record `sig` (the function `name` of another package) referenced as a value
-// at `sp`.  Only a function a forwarding lambda can stand for is recorded:
-// non-generic, synchronous, every parameter `in`.
-// Record a reference to another package's function used as a value, so
-// `desugarCheckedFile` lowers it to a typed forwarding lambda. A function the
-// lambda cannot stand for (generic, async, a non-`in` parameter, or a type
-// not nameable here) is T0128 and returns false: left as a bare path it would
-// reach the backend with no diagnostic (D-progress-963).
-func recordFuncRefSite(
+// Whether the function `name` (`sig`) can be used as a value at `sp`.  Another
+// package's function must be non-generic and synchronous, take every parameter
+// `in`, and have parameter types nameable here; otherwise T0128 (D-progress-963).
+func checkFuncValueNameable(
   tbl: in SymbolTable,
   diag: in List[Diagnostic],
   sig: in ResolvedSignature,
@@ -8248,24 +8253,7 @@ func recordFuncRefSite(
   }
   val ptesOpt = if why.length == 0 { typeExprsForRef(tbl, ptys, sp) } else { None }
   match ptesOpt {
-    case Some(ptes) -> {
-      val segs = dottedSegsTc(sig.originPackage)
-      segs.add(name)
-      val key = recordCopySiteKey(sp)
-      if tbl.funcRefSites.containsKey(key) {
-        tbl.funcRefSites.remove(key)
-      }
-      tbl.funcRefSites.add(
-        key,
-        FuncRefSite(
-          calleeSegs = segs,
-          paramTypes = ptes,
-          retType = typeExprForRef(tbl, sig.returnTy, sp),
-          startOffset = sp.startPos.offset
-        )
-      )
-      true
-    }
+    case Some(_) -> true
     case None -> {
       val reason = if why.length > 0 { why } else { "a parameter type cannot be named here" }
       diag.add(
@@ -8804,24 +8792,6 @@ func recordSigArgConversions(
   }
 }
 
-/// Every recorded cross-package function value that is not a call callee
-/// (D-progress-963), for `Lyric.Tir.Build`.
-pub func funcValueSites(tbl: in SymbolTable): Map[String, FuncRefSite] {
-  val valueSites: Map[String, FuncRefSite] = newMap()
-  val keys = mapKeys(tbl.funcRefSites)
-  var i = 0
-  while i < keys.count {
-    if not tbl.funcRefCallees.containsKey(keys[i]) {
-      match mapGet(tbl.funcRefSites, keys[i]) {
-        case Some(site) -> valueSites.add(keys[i], site)
-        case None -> ()
-      }
-    }
-    i = i + 1
-  }
-  valueSites
-}
-
 func calleeSegmentList(e: in Expr): List[String] {
   val segs: List[String] = newList()
   val _ = calleeSegments(e, segs)
@@ -8970,7 +8940,7 @@ func resolveQualifiedFuncValue(
   node: in Int,
 ): Option[Type] {
   // A call's callee is resolved by the call, with its arguments.
-  if tbl.funcRefCallees.containsKey(recordCopySiteKey(sp)) {
+  if isCalleeRef(tbl, node) {
     return None
   }
   val all = symTableTryFindAllNamed(tbl, name)
@@ -9050,7 +9020,7 @@ func resolveQualifiedFuncValue(
   checkImportedVisibility(tbl, sym, sp, diag)
   val arity = match sym.kind { case DKFunc(fd) -> fd.params.count; case _ -> 0 }
   match pkgFuncSig(sigs, sym.originPackage, name, arity) {
-    case Some(sig) -> if recordFuncRefSite(tbl, diag, sig, name, sp) {
+    case Some(sig) -> if checkFuncValueNameable(tbl, diag, sig, name, sp) {
       recordFuncRefNode(tbl, node, sig, name)
       Some(value = funcValueType(sig))
     } else {
@@ -9226,7 +9196,7 @@ func resolveExprPath(
       if checkBareNameAmbiguity(tbl, diag, name, span) {
         return tyErrorSilent()
       }
-      if not tbl.funcRefCallees.containsKey(recordCopySiteKey(span)) and localShadowsImportedArity(tbl, name) {
+      if not isCalleeRef(tbl, node) and localShadowsImportedArity(tbl, name) {
         diag.add(
           errorDiagnostic(
             "T0123",
@@ -9247,7 +9217,7 @@ func resolveExprPath(
           // a call would bind (D-progress-963).
           val scopePkg = symTableScopePkg(tbl)
           val inScope = sym.originPackage == scopePkg or symTableScopeAllows(tbl, sym.originPackage)
-          val isCallee = tbl.funcRefCallees.containsKey(recordCopySiteKey(span))
+          val isCallee = isCalleeRef(tbl, node)
           match sym.kind {
             case DKFunc(fd) -> if not isCallee and inScope and sym.originPackage.length > 0 and sym.originPackage != scopePkg {
               // An overloaded name leaves the value ambiguous, as for a
@@ -9265,7 +9235,7 @@ func resolveExprPath(
               }
               match pkgFuncSig(sigs, sym.originPackage, name, fd.params.count) {
                 case Some(scopedSig) -> {
-                  if not recordFuncRefSite(tbl, diag, scopedSig, name, span) {
+                  if not checkFuncValueNameable(tbl, diag, scopedSig, name, span) {
                     return tyErrorSilent()
                   }
                   if not isCallee {
@@ -9288,7 +9258,7 @@ func resolveExprPath(
           }
         }
       }
-      if not tbl.funcRefCallees.containsKey(recordCopySiteKey(span)) {
+      if not isCalleeRef(tbl, node) {
         val byRef = firstByRefParamName(sig)
         if byRef.length > 0 {
           diag.add(byRefFuncValueDiag(name, byRef, span))
@@ -9301,7 +9271,7 @@ func resolveExprPath(
         pts.add(sig.params[i].ty)
         i = i + 1
       }
-      if not tbl.funcRefCallees.containsKey(recordCopySiteKey(span)) {
+      if not isCalleeRef(tbl, node) {
         recordFuncRefNode(tbl, node, sig, name)
       }
       return TyFunction(params = pts, ret = sig.returnTy, isAsync = sig.isAsync)
@@ -10601,6 +10571,7 @@ func noteValueRecordCtor(
   diag: in List[Diagnostic],
   sym: in Symbol,
   targs: in List[Type],
+  node: in Int,
   span: in Span,
 ): Unit {
   val gOpt = match sym.kind {
@@ -10615,9 +10586,8 @@ func noteValueRecordCtor(
     return
   }
   val vargs = match valueArgsOfInstance(params, targs, span) { case Some(v) -> v; case None -> return }
-  val key = recordCopySiteKey(span)
-  if not tbl.valueRecordCtorSites.containsKey(key) {
-    tbl.valueRecordCtorSites.add(key, vargs)
+  if node != 0 and not tbl.valueRecordCtorSites.containsKey(node) {
+    tbl.valueRecordCtorSites.add(node, vargs)
   }
 }
 
@@ -10650,10 +10620,10 @@ func valueArgsOfInstance(params: in List[GenericParam], targs: in List[Type], sp
 }
 
 // Records a construction of a case of a union with value generic parameters
-// at the instance `ty` it is typed as (#8149).  `replace` lets the typing
+// `node` at the instance `ty` it is typed as (#8149; node 0 records nothing).  `replace` lets the typing
 // against an expected type win over the construction's own inference.
 // Whether `ty` is such an instance with every length known.
-func noteValueUnionCtor(tbl: in SymbolTable, ty: in Type, span: in Span, replace: in Bool): Bool {
+func noteValueUnionCtor(tbl: in SymbolTable, ty: in Type, node: in Int, span: in Span, replace: in Bool): Bool {
   match unrefine(ty) {
     case TyUser(id, _, targs) -> match parentUnionDeclOf(tbl, id) {
       case Some(decl) -> {
@@ -10663,10 +10633,9 @@ func noteValueUnionCtor(tbl: in SymbolTable, ty: in Type, span: in Span, replace
         }
         match valueArgsOfInstance(params, targs, span) {
           case Some(vargs) -> {
-            val key = recordCopySiteKey(span)
-            if replace or not tbl.valueUnionCtorSites.containsKey(key) {
-              tbl.valueUnionCtorSites.remove(key)
-              tbl.valueUnionCtorSites.add(key, ValueUnionCtorSite(unionName = decl.name, lengths = vargs))
+            if node != 0 and (replace or not tbl.valueUnionCtorSites.containsKey(node)) {
+              tbl.valueUnionCtorSites.remove(node)
+              tbl.valueUnionCtorSites.add(node, ValueUnionCtorSite(unionName = decl.name, lengths = vargs))
             }
             true
           }
@@ -10690,11 +10659,11 @@ func noteValueUnionCaseExpected(sc: in Scope, tbl: in SymbolTable, e: in Expr, a
     case _ -> return
   }
   match unionCaseSymbolOf(tbl, fn) {
-    case Some(caseSym) -> if not noteValueUnionCtor(tbl, actual, e.span, true) {
+    case Some(caseSym) -> if not noteValueUnionCtor(tbl, actual, e.nodeId, e.span, true) {
       match caseSym.kind {
         case DKUnionCase(parentId, _) -> match unrefine(expected) {
           case TyUser(eid, _, _) -> if symbolIdEq(parentId, eid) {
-            val _ = noteValueUnionCtor(tbl, expected, e.span, true)
+            val _ = noteValueUnionCtor(tbl, expected, e.nodeId, e.span, true)
           }
           case _ -> ()
         }
@@ -11733,7 +11702,7 @@ func inferConstructionExpected(
       case Some(tid) -> TyUser(id = tid, name = sym.name, args = targs)
       case None -> tyErrorSilent()
     }
-    noteValueRecordCtor(tbl, diag, sym, targs, span)
+    noteValueRecordCtor(tbl, diag, sym, targs, nodeId, span)
     // #1485: an opaque type's representation is hidden.
     if ctorIsOpaque(sym) and sym.isImported {
       diag.add(
@@ -13403,7 +13372,7 @@ func inferUnionCaseConstruction(
         val targs = inferGenericArgs(gnames, ftypes, orderedArgTypes)
         recordCaseFieldWidenings(tbl, uc, ftypes, gnames, ownersOfKey(gnames, decl.name), targs, args, argTypes)
         val caseTy = TyUser(id = parentId, name = decl.name, args = targs)
-        val _ = noteValueUnionCtor(tbl, caseTy, span, false)
+        val _ = noteValueUnionCtor(tbl, caseTy, callNode, span, false)
         noteNestedCtorFlow(tbl, uc, decl.name, parentId, gnames, ftypes, targs, args, span, callNode)
         caseTy
       }
@@ -21097,26 +21066,13 @@ func inferExprCore(
         case EMember(qualRecv, qualName) -> checkQualifiedMemberRef(tbl, sc, qualRecv, qualName, fn.span, diag)
         case _ -> ()
       }
-      // The callee's function reference is a call, never a value to desugar.
-      val calleeKey = recordCopySiteKey(fn.span)
-      if not tbl.funcRefCallees.containsKey(calleeKey) {
-        tbl.funcRefCallees.add(calleeKey, true)
-      }
+      // The callee's function reference is a call, never a value.
+      noteCalleeRef(tbl, fn)
       // So is the function under explicit type arguments (`isOk[T, E](r)`),
       // which the parser leaves as `ECall(EIndex(fn, typeArgs), args)`.
       match fn.kind {
-        case EIndex(inner, _) -> {
-          val innerKey = recordCopySiteKey(inner.span)
-          if not tbl.funcRefCallees.containsKey(innerKey) {
-            tbl.funcRefCallees.add(innerKey, true)
-          }
-        }
-        case ETypeApp(inner, _) -> {
-          val innerKey = recordCopySiteKey(inner.span)
-          if not tbl.funcRefCallees.containsKey(innerKey) {
-            tbl.funcRefCallees.add(innerKey, true)
-          }
-        }
+        case EIndex(inner, _) -> noteCalleeRef(tbl, inner)
+        case ETypeApp(inner, _) -> noteCalleeRef(tbl, inner)
         case _ -> ()
       }
       // A distinct type's static factories: `T.from(x): T` and

@@ -4281,8 +4281,7 @@ pub func pipeCheckFront(
     }
   }
 
-  // Record `.copy(...)` → constructor call, a cross-package function value →
-  // its forwarding lambda, a widened function-value call argument → its
+  // Record `.copy(...)` → constructor call, a widened function-value call argument → its
   // explicit conversion, an unannotated function-valued local → its checked
   // type as the annotation (#7711), an unannotated `newList()`/`newMap()`/
   // `None` local → the type its uses fix as the annotation (#7788), a call
@@ -4534,18 +4533,17 @@ pub func pipeCheckAndMono(
   // §7.2); the rewrites below change only what a backend reads from the file:
   // declaration headers and items.
   //
-  // An `inout` receiver becomes an ordinary parameter (#8179) before the
-  // package's generic functions are exported to its siblings and mono.
-  val derived = renameByRefReceivers(normalizeDeclarations(checked, monoIfaceDecls))
-
-  val noUnionSites: Map[String, ValueUnionCtorSite] = newMap()
-  val derivedLens = markValueUnionCtors(
-    markValueRecordCtors(
-      withArrayLens(derived, tcRes.symbols.arrayTypeLens),
-      tcRes.symbols.valueRecordCtorSites
-    ),
+  // Value-generic constructions are marked first, on the checked file: the
+  // sites are keyed by `NodeId`, and `withArrayLens` rebuilds nodes without ids.
+  val noUnionSites: Map[Int, ValueUnionCtorSite] = newMap()
+  val marked = markValueUnionCtors(
+    markValueRecordCtors(checked, tcRes.symbols.valueRecordCtorSites),
     if opts.arraysAsLists { noUnionSites } else { tcRes.symbols.valueUnionCtorSites }
   )
+  // An `inout` receiver becomes an ordinary parameter (#8179) before the
+  // package's generic functions are exported to its siblings and mono.
+  val derived = renameByRefReceivers(normalizeDeclarations(marked, monoIfaceDecls))
+  val derivedLens = withArrayLens(derived, tcRes.symbols.arrayTypeLens)
   if opts.nativeIntrinsics {
     for gi in derivedLens.items {
       if isGenericItemWithBody(gi) {
@@ -4672,14 +4670,14 @@ func isLambdaArg(e: in Expr): Bool {
 // monomorphisation (`Shape.Poly[3](pts = a)`); `specialiseValueRecords` makes
 // it a construction of the specialisation's case (`Shape__V3.Poly(pts = a)`),
 // since every specialisation has the same case names (#8149).
-func markValueUnionCtors(file: in SourceFile, sites: in Map[String, ValueUnionCtorSite]): SourceFile {
+func markValueUnionCtors(file: in SourceFile, sites: in Map[Int, ValueUnionCtorSite]): SourceFile {
   if sites.count == 0 {
     return file
   }
   mapExprsInFile(
     file,
     { e: Expr ->
-      match mapGet(sites, recordCopySiteKey(e.span)) {
+      match mapGet(sites, e.nodeId) {
         case Some(site) -> match e.kind {
           case ECall(fn, args) -> match valueUnionCaseRef(fn, site) {
             case Some(m) -> Expr(
@@ -4717,7 +4715,7 @@ func valueUnionCaseRef(fn: in Expr, site: in ValueUnionCtorSite): Option[Expr] {
 // specialisation).  After it, `specialiseValueRecords` gives each instance
 // the program names its own record (`Ints__V3`), with the lengths
 // substituted in its fields and methods, and renames every reference.
-func markValueRecordCtors(file: in SourceFile, sites: in Map[String, List[TypeArg]]): SourceFile {
+func markValueRecordCtors(file: in SourceFile, sites: in Map[Int, List[TypeArg]]): SourceFile {
   if sites.count == 0 {
     return file
   }
@@ -4725,7 +4723,7 @@ func markValueRecordCtors(file: in SourceFile, sites: in Map[String, List[TypeAr
     file,
     { e: Expr ->
       match e.kind {
-        case ECall(fn, args) -> match mapGet(sites, recordCopySiteKey(e.span)) {
+        case ECall(fn, args) -> match mapGet(sites, e.nodeId) {
           case Some(vargs) -> match fn.kind {
             case EPath(_) -> Expr(
               kind = ECall(

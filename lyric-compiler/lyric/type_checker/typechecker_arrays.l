@@ -805,8 +805,8 @@ func zeroRecord(
 
 /// A declaration of array type `declT` with no initializer is filled with its
 /// zero value: T0156 when the element type has no zero.  The `var` statement
-/// `node` is recorded for the typed IR to fill (0 for a field, which the
-/// backends zero by type).
+/// `node` is recorded for the typed IR to fill.  Node 0 records nothing: a
+/// field is zeroed by its type in the backends.
 pub func noteArrayZeroInit(
   tbl: in SymbolTable,
   diag: in List[Diagnostic],
