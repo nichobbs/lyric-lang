@@ -47,7 +47,7 @@ import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Lyric.IfaceItems.{isHiddenExportType}
 import Msil.TirLower as TirLower
 import Lyric.Tir.Mono.{perLengthDecl}
-import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind, TExternFuncDecl, HostTypeRef, TExprKind, isPipelineHelperName, substSelfTy}
+import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind, TExternFuncDecl, HostTypeRef, TExprKind, TModuleVal, TLit, isPipelineHelperName, substSelfTy}
 import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, instanceClassOfNamed, indexRecordedInstance, PackageBuild, DepFuncSig, DepImplSig}
 import Lyric.Tir.Mono.{InstanceInfo}
 import Lyric.Symbols.{SymbolId, DefPathInterner, defPathKeyOf}
@@ -602,6 +602,8 @@ pub record CodegenCtx {
   headerImpls: Map[String, List[TImplDecl]] = newMap()
   headerExternFns: Map[String, TExternFuncDecl] = newMap()
   headerVals: Map[String, Ty] = newMap()
+  /// The module values of the build's own packages by `Pkg.name`: their initialisers decide the `.cctor` (`moduleValLiteralMsil`).
+  headerValDecls: Map[String, TModuleVal] = newMap()
   headerWireTys: Map[String, Ty] = newMap()
   // `Pkg.Config.field` -> the declared type of a `config` block's field.
   headerConfigTys: Map[String, Ty] = newMap()
@@ -3219,39 +3221,19 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   var methodDefRow = cctx.nextMethodDefRow.count + 1
   var fieldDefRow = cctx.nextFieldDefRow.count + 1
 
-  // Threading `constEnv` lets `val b = a` (a literal val) stay literal; without it a phantom .cctor MethodDef row would shift every later IFunc token.
-  // IConst names are registered too: a subsequent IVal `val b = SomeConst` can
-  // then be recognised as literal without a .cctor row (#1508).
-  val constEnv: Map[String, Bool] = newMap()
-  // A package with imported module values to initialise has a `.cctor` of its own (D1726).
+  // A value that is a literal of a type one `ldc.i4` holds needs no `.cctor` instruction (`moduleValLiteralMsil`), so no
+  // row is reserved for a `.cctor` on its account.
   var hasValCctor = cctx.lctx.cctorPrologues.containsKey(pkgName)
   for entry in plan {
     match entry.item.kind {
-      case IConst(decl) -> {
-        val isLit = isLiteralI4ExprMsilWithEnv(decl.init, constEnv)
-        if not isLit {
-          hasValCctor = true
-        }
-        constEnv.add(decl.name, isLit)
+      case IConst(decl) -> if not isSome(moduleValInitLiteralMsil(cctx, pkgName, decl.name, entry.item)) {
+        hasValCctor = true
       }
       case IVal(decl) -> {
-        // @asyncLocal vals require a .cctor (new AsyncLocal<object>()) even though
-        // their declared init is `()` (unit literal), which isLiteralI4ExprMsilWithEnv
-        // would otherwise classify as a literal (no .cctor).  Force isLit=false so
-        // the .cctor MethodDef row is reserved and the field is registered as a
-        // static-val slot (#2972).
-        val isAsyncLocal0 = hasAnnotationMsil(entry.item.annotations, "asyncLocal")
-        val isLit = if isAsyncLocal0 { false } else { isLiteralI4ExprMsilWithEnv(decl.init, constEnv) }
-        if not isLit {
+        val name = match decl.pattern.kind { case PBinding(n, _) -> n; case _ -> "" }
+        if not isSome(moduleValInitLiteralMsil(cctx, pkgName, name, entry.item)) {
           hasValCctor = true
         }
-        match decl.pattern.kind {
-          case PBinding(valName, _) -> {
-            constEnv.add(valName, isLit)
-          }
-          case _ -> {
-          }
-        }  // non-simple bindings can't appear in EPath
       }
       case _ -> {
       }
@@ -3860,32 +3842,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
     }
     match entry.item.kind {
       case IConst(decl) -> {
-        val isLit = isLiteralI4ExprMsilWithEnv(decl.init, constEnv)
-        if isLiteralI4ExprMsil(decl.init) {
-          registerLiteralConstMsil(cctx, pkgName, decl.name, decl.init)
-        }
-        if not isLit {
-          val fieldTok = 0x04000000 + fieldDefRow
-          val constTy = headerValMsil(cctx, pkgName, decl.name)
-          // Bare-name key is a first-wins cross-package fallback, guarded by
-          // `containsKey`: `Map.add` (Dictionary.Add) throws on a duplicate
-          // key rather than overwriting, so an unguarded `.add` here would
-          // crash MSIL codegen the moment two packages in one project each
-          // declare a same-named module-level `val`/`const` (even a private
-          // one) — mirrors the native backend's `#6224` fix.
-          if not cctx.staticValTokens.containsKey(decl.name) {
-            cctx.staticValTokens.add(decl.name, fieldTok)
-            cctx.staticValMsilTypes.add(decl.name, constTy)
-          }
-          // Package-qualified key too (mirrors `funcTokens`'/`constValues`'s
-          // FQN convention) so a cross-package qualified reference
-          // (`Other.Pkg.name`, which the parser leaves as nested `EMember`s —
-          // see `tryQualifiedStaticValNameMsil`) resolves the *correct*
-          // package's field even when another package declares a same-named
-          // `pub const`/`pub val` (#5258).
-          cctx.staticValTokens.add(pkgName + "." + decl.name, fieldTok)
-          cctx.staticValMsilTypes.add(pkgName + "." + decl.name, constTy)
-        }
+        registerModuleValMsil(cctx, pkgName, decl.name, entry.item, fieldDefRow)
         fieldDefRow = fieldDefRow + 1
       }
       case IVal(decl) -> {
@@ -3895,27 +3852,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // synthetic name to avoid a row-count mismatch if the invariant is ever
         // violated.  Each IVal item allocates exactly one FieldDef row.
         val valName = match decl.pattern.kind { case PBinding(n, _) -> n; case _ -> "__val_" + toString(fieldDefRow) }
-        // @asyncLocal: unit-literal init must not suppress the field token (same
-        // reasoning as the first pre-scan above — see isAsyncLocal0 comment).
-        val isAsyncLocalPv = hasAnnotationMsil(entry.item.annotations, "asyncLocal")
-        val isLit = if isAsyncLocalPv { false } else { isLiteralI4ExprMsilWithEnv(decl.init, constEnv) }
-        if isLit {
-          registerLiteralConstMsil(cctx, pkgName, valName, decl.init)
-        }
-        if not isLit {
-          val fieldTok = 0x04000000 + fieldDefRow
-          val valTy = headerValMsil(cctx, pkgName, valName)
-          // Bare-name key guarded by `containsKey` — see the matching IConst
-          // comment above (first-wins fallback; unguarded `.add` throws on a
-          // same-named `val` declared by another package).
-          if not cctx.staticValTokens.containsKey(valName) {
-            cctx.staticValTokens.add(valName, fieldTok)
-            cctx.staticValMsilTypes.add(valName, valTy)
-          }
-          // Package-qualified key too — see the matching IConst comment above (#5258).
-          cctx.staticValTokens.add(pkgName + "." + valName, fieldTok)
-          cctx.staticValMsilTypes.add(pkgName + "." + valName, valTy)
-        }
+        registerModuleValMsil(cctx, pkgName, valName, entry.item, fieldDefRow)
         fieldDefRow = fieldDefRow + 1
       }
       case IWire(decl) -> {
@@ -4134,15 +4071,80 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   }
 }
 
-// True when an IVal's init expression will produce a single MLdcI4 instruction
-// (so no .cctor is needed after the literal-inlining fix).
-// Register a literal `const`/`val`'s inlined value in `constValues` during
-// the `addPackageTokens` pre-pass, as a non-literal val's field token is.
-// Emission used to be the only registration point, so a package lowered
-// before the declaring one (a test package listed ahead of the library it
-// imports, say) could not see the constant at all and failed with T0115.
-func registerLiteralConstMsil(cctx: in CodegenCtx, pkgName: in String, name: in String, init: in Expr): Unit {
-  match foldedInitMsil(cctx, pkgName, name, init) {
+/// The single instruction that initialises a module value, and the type it loads.
+pub record LiteralInitMsil {
+  insn: MInsn
+  ty: MsilType
+}
+
+/// How the initialiser of `v` folds into one instruction: an `Int`, `UInt`, `Byte`, `Bool` or `Char` literal, or `()`.  Any
+/// other initialiser (a `Long` or `Double` literal, a read of another value) is computed by the value's initialiser method.
+/// The hoisting of initialisers, the token pre-scan and emission all ask this (#8894).
+pub func moduleValLiteralMsil(v: in TModuleVal): Option[LiteralInitMsil] {
+  match v.init.kind {
+    case XLit(lit) -> match lit {
+      case TLBool(b) -> Some(
+        value = LiteralInitMsil(
+          insn = MLdcI4(v = if b { 1 } else { 0 }),
+          ty = MBool
+        )
+      )
+      case TLChar(c) -> Some(value = LiteralInitMsil(insn = MLdcI4(v = c), ty = MChar))
+      case TLUnit -> Some(value = LiteralInitMsil(insn = MLdNull, ty = MObject))
+      case TLInt(x) -> match v.init.ty {
+        case TPrim(kind) -> match kind {
+          case TPInt -> Some(
+            value = LiteralInitMsil(
+              insn = MLdcI4(v = x.toInt()),
+              ty = MInt
+            )
+          )
+          case TPUInt -> Some(
+            value = LiteralInitMsil(
+              insn = MLdcI4(
+                v = int32BitsOfUnsignedMsil(
+                  x
+                )
+              ),
+              ty = MInt
+            )
+          )
+          case TPByte -> Some(
+            value = LiteralInitMsil(
+              insn = MLdcI4(v = x.toInt()),
+              ty = MByte
+            )
+          )
+          case _ -> None
+        }
+        case _ -> None
+      }
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
+/// `moduleValLiteralMsil` of the module value `name` of `pkgName`, `None` for an `@asyncLocal` value, whose `.cctor`
+/// makes its `AsyncLocal`, and for a value the typed IR does not declare.
+pub func moduleValInitLiteralMsil(
+  cctx: in CodegenCtx, pkgName: in String, name: in String, item: in Item
+): Option[LiteralInitMsil] {
+  if hasAnnotationMsil(item.annotations, "asyncLocal") {
+    return None
+  }
+  match mapGet(cctx.headerValDecls, pkgName + "." + name) {
+    case Some(v) -> moduleValLiteralMsil(v)
+    case None -> None
+  }
+}
+
+/// Registers what the reads of the module value `name` use: a literal's value, inlined at every read, or else the token of
+/// its static field, `fieldRow`.
+func registerModuleValMsil(
+  cctx: in CodegenCtx, pkgName: in String, name: in String, item: in Item, fieldRow: in Int
+): Unit {
+  match moduleValInitLiteralMsil(cctx, pkgName, name, item) {
     case Some(lit) -> match lit.insn {
       case MLdcI4(v) -> {
         addConstValueMsil(cctx, pkgName + "/" + name, v, lit.ty)
@@ -4150,7 +4152,18 @@ func registerLiteralConstMsil(cctx: in CodegenCtx, pkgName: in String, name: in 
       }
       case _ -> ()
     }
-    case None -> ()
+    case None -> {
+      val fieldTok = 0x04000000 + fieldRow
+      val valTy = headerValMsil(cctx, pkgName, name)
+      // The bare name is a first-wins cross-package fallback, guarded because `Map.add` throws on a duplicate key (#6224);
+      // the package-qualified key resolves a cross-package reference to the right package's field (#5258).
+      if not cctx.staticValTokens.containsKey(name) {
+        cctx.staticValTokens.add(name, fieldTok)
+        cctx.staticValMsilTypes.add(name, valTy)
+      }
+      cctx.staticValTokens.add(pkgName + "." + name, fieldTok)
+      cctx.staticValMsilTypes.add(pkgName + "." + name, valTy)
+    }
   }
 }
 
@@ -4243,92 +4256,6 @@ func constValueTypeMsil(cctx: in CodegenCtx, key: in String): MsilType {
   match mapGet(cctx.constValueTypes, key) {
     case Some(t) -> t
     case None -> MInt
-  }
-}
-
-/// Whether `e` is `()`, parenthesised or not, as `isLiteralI4ExprMsilWithEnv` sees it: the pre-scan counts no `.cctor` row
-/// for such an initialiser, so emission must leave the `.cctor` out too, or every later method token shifts by one (#8894).
-func isUnitLiteralMsil(e: in Expr): Bool {
-  match e.kind {
-    case EParen(inner) -> isUnitLiteralMsil(inner)
-    case ELiteral(lit) -> match lit { case LUnit -> true; case _ -> false }
-    case _ -> false
-  }
-}
-
-func isLiteralI4ExprMsil(e: in Expr): Bool {
-  val empty: Map[String, Bool] = newMap()
-  isLiteralI4ExprMsilWithEnv(e, empty)
-}
-
-// Env-aware variant: consult `env` when the expression is a bare EPath whose
-// segment matches a previously-seen `val` name.  Lets `val b = a` (with
-// `val a = 7`) resolve to literal, so the pre-scan does not allocate a
-// phantom `.cctor` (which would shift MethodDef tokens for all later IFuncs).
-pub func isLiteralI4ExprMsilWithEnv(e: in Expr, env: in Map[String, Bool]): Bool {
-  match e.kind {
-    case ELiteral(lit) -> match lit {
-      case LInt(v, suffix, _) -> match suffix {
-        case I64 | U64 -> false
-        // `u32` (#6756) always produces a single MLdcI4 (the wrapped
-        // 32-bit pattern via `int32BitsOfUnsignedMsil`), regardless of
-        // whether its unsigned magnitude exceeds Int32.MaxValue.
-        case U32 -> true
-        case _ -> v >= -2147483648i64 and v <= 2147483647i64
-      }
-      case LBool(_) -> true
-      case LChar(_) -> true
-      case LUnit -> true
-      case _ -> false
-    }  // 0 insns emitted; no .cctor needed
-    case EParen(inner) -> isLiteralI4ExprMsilWithEnv(inner, env)
-    case EPath(path) -> {
-      if path.segments.count == 1 and env.containsKey(path.segments[0]) {
-        match mapGet(env, path.segments[0]) {
-          case Some(b) -> b
-          case None -> false
-        }
-      } else {
-        false
-      }
-    }
-    case _ -> false
-  }
-}
-
-// Lyric-facing name of a type the predictor/lowering can produce, for
-// diagnostics only.
-func msilValueTypeNameMsil(ty: in MsilType): String {
-  match ty {
-    case MInt -> "Int"
-    case MLong -> "Long"
-    case MDouble -> "Double"
-    case MFloat -> "Float"
-    case MBool -> "Bool"
-    case MChar -> "Char"
-    case MByte -> "Byte"
-    case MString -> "String"
-    case MObject -> "an untyped reference"
-    case _ -> "a reference type"
-  }
-}
-
-// True for the CLR value types the predictor can produce.  A module-level
-// `val`'s static field type that disagrees with its predicted type across
-// this boundary is unsafe: readers push the predicted type's representation
-// onto the stack, so a value type read as `object` (or as a different value
-// type) is dereferenced as a garbage object reference at the first `unbox`.
-func isClrValueTypeMsil(ty: in MsilType): Bool {
-  match ty {
-    case MInt -> true
-    case MLong -> true
-    case MDouble -> true
-    case MFloat -> true
-    case MBool -> true
-    case MChar -> true
-    case MByte -> true
-    case MNativeInt -> true
-    case _ -> false
   }
 }
 
@@ -15580,8 +15507,8 @@ func hoistedValInitNameMsil(init: in Expr): String {
 }
 
 /// The instructions that leave a module value's initial value on the stack, appended to `insns` (the `.cctor`'s initialiser of `name`), and its
-/// type (D1473).  An initialiser hoisted into a `__val_init_<name>()` method (D1346) is a call of it, which the typed IR lowers; a literal the
-/// pre-scan folds into one `ldc` is built here, with no expression lowering.  Any other initialiser (a pattern-bound value, a non-literal `const`)
+/// type (D1473).  An initialiser hoisted into a `__val_init_<name>()` method (D1346) is a call of it, which the typed IR lowers; a literal
+/// (`moduleValLiteralMsil`) needs no instruction and is not passed here.  Any other initialiser (a pattern-bound value, a non-literal `const`)
 /// is still lowered by the AST lowering, and the census says so, so strict mode refuses it rather than losing the fact.
 func lowerCctorInitMsil(
   cctx: in CodegenCtx,
@@ -15609,81 +15536,11 @@ func lowerCctorInitMsil(
       case None -> ()
     }
   }
-  match foldedInitMsil(cctx, pkgName, name, init) {
-    case Some(lit) -> {
-      insns.add(lit.insn)
-      return lit.ty
-    }
-    case None -> ()
-  }
   // Any other initialiser is the typed IR's, in a `__val_init_<name>()` method; one it does not reach (a pattern-bound value, a non-literal `const`)
   // is a census fallback, which fails the build (I0004), so the placeholder pushed here is never emitted (D1527).
   noteAstOnlyBodyMsil(cctx, pkgName, pkgName + "." + name, "a module-level initialiser the typed IR does not lower")
   insns.add(MLdNull)
   MObject
-}
-
-/// `literalInitMsil` of `e`, the initialiser of the module value `name` of `pkgName`, where a read of a module constant already registered
-/// (`val b = a`) is the constant's own `ldc`.
-func foldedInitMsil(cctx: in CodegenCtx, pkgName: in String, name: in String, e: in Expr): Option[LiteralInitMsil] {
-  match e.kind {
-    case EParen(inner) -> foldedInitMsil(cctx, pkgName, name, inner)
-    case EPath(_) -> match mapGet(cctx.constValues, readConstKeyMsil(cctx, pkgName, name)) {
-      case Some(v) -> Some(
-        value = LiteralInitMsil(
-          insn = MLdcI4(v = v),
-          ty = constValueTypeMsil(cctx, readConstKeyMsil(cctx, pkgName, name))
-        )
-      )
-      case None -> None
-    }
-    case _ -> literalInitMsil(cctx, e)
-  }
-}
-
-/// The `constValues` key of the module value that the initialiser of `name` in `pkgName` reads, "" when it is not such a read.  The typed IR
-/// names the value read by its symbol (`Package::name`), so the checker's name resolution is the only one.  Only a bare read folds: a
-/// wrapped one (a widening, say) is computed by the value's initialiser.
-func readConstKeyMsil(cctx: in CodegenCtx, pkgName: in String, name: in String): String {
-  match mapGet(cctx.tirUnits, pkgName) {
-    case Some(unit) -> {
-      for v in unit.pkg.vals {
-        if v.name == name {
-          return match v.init.kind {
-            case XGlobal(sym, _) -> match unit.keyOf(sym.id) {
-              case Some(key) -> constKeyOfDefPathMsil(cctx, key)
-              case None -> ""
-            }
-            case _ -> ""
-          }
-        }
-      }
-      ""
-    }
-    case None -> ""
-  }
-}
-
-/// The key under which the constant with DefPath `key` (`Package::name`) is registered: `Package/name` for one of this build's, `Package.name`
-/// for a restored package's (D1136).  A restored package registers no `/` key, so the probe cannot take one package's constant for another's.
-func constKeyOfDefPathMsil(cctx: in CodegenCtx, key: in String): String {
-  val at = String.lastIndexOfRaw(key, "::")
-  if at < 0 {
-    return ""
-  }
-  val pkg = key.substring(0, at)
-  val name = key.substring(at + 2, key.length - at - 2)
-  val own = pkg + "/" + name
-  if cctx.constValues.containsKey(own) {
-    own
-  } else {
-    pkg + "." + name
-  }
-}
-
-record LiteralInitMsil {
-  insn: MInsn
-  ty: MsilType
 }
 
 /// The single instruction of an `Int`, `Bool`, `Char` or `Unit` literal (possibly parenthesised), as `lowerExprMsil` lowers it.
@@ -23022,40 +22879,32 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
         // Int-range literals use FDA_LITERAL so .NET tools see a compile-time
         // constant; other types (Float, String, etc.) use FDA_INIT_ONLY with
         // .cctor initialisation — same observable semantics, simpler blob format.
-        val initInsns: List[MInsn] = newList()
-        val constLitTy = lowerCctorInitMsil(cctx, cctorInitFctx, initInsns, decl.init, pkgName, decl.name)
         val fieldTy = headerValMsil(cctx, pkgName, decl.name)
-        if isLiteralI4ExprMsil(decl.init) {
-          val constVal = match initInsns.count {
-            case n if n > 0 -> match initInsns[0] { case MLdcI4(v) -> v; case _ -> 0 }
-            case _ -> 0
-          }
-          staticFields.add(
+        match moduleValInitLiteralMsil(cctx, pkgName, decl.name, item) {
+          case Some(lit) -> staticFields.add(
             MStaticField(
               flags = FDA_PUBLIC + FDA_STATIC + FDA_LITERAL + FDA_HAS_DEFAULT,
               name = decl.name,
               fieldType = fieldTy,
-              constValue = constVal,
+              constValue = match lit.insn { case MLdcI4(v) -> v; case _ -> 0 },
               hasLiteral = true,
               initInsns = newList()
             )
           )
-          // Register the inlined value under both package-qualified keys a
-          // read can use (#2627, #6296).
-          addConstValueMsil(cctx, pkgName + "/" + decl.name, constVal, constLitTy)
-          addConstValueMsil(cctx, pkgName + "." + decl.name, constVal, constLitTy)
-        } else {
-          // Non-Int constant (Float, String, …): initialise in .cctor.
-          staticFields.add(
-            MStaticField(
-              flags = FDA_PUBLIC + FDA_STATIC + FDA_INIT_ONLY,
-              name = decl.name,
-              fieldType = fieldTy,
-              constValue = 0,
-              hasLiteral = false,
-              initInsns = initInsns
+          case None -> {
+            val initInsns: List[MInsn] = newList()
+            val _ = lowerCctorInitMsil(cctx, cctorInitFctx, initInsns, decl.init, pkgName, decl.name)
+            staticFields.add(
+              MStaticField(
+                flags = FDA_PUBLIC + FDA_STATIC + FDA_INIT_ONLY,
+                name = decl.name,
+                fieldType = fieldTy,
+                constValue = 0,
+                hasLiteral = false,
+                initInsns = initInsns
+              )
             )
-          )
+          }
         }
       }
       case IVal(decl) -> {
@@ -23066,9 +22915,9 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           case _ -> "__val_" + toString(staticFields.count)
         }
         val initInsns: List[MInsn] = newList()
-        val valTy = if isAsyncLocalVal {
+        if isAsyncLocalVal {
           // @asyncLocal: synthesise `new AsyncLocal<object>()` instead of running
-          // lowerExprMsil on the unit-literal stub.  Register the BCL TypeRef eagerly
+          // an initialiser: register the BCL TypeRef eagerly
           // here (before .cctor lowering) so MNewobjGenericByName / findTypeRefRowByName
           // can find it, then build the TypeSpec-parented .ctor MemberRef (#2972).
           val alAsmName = assemblyForTypeMsil(cctx, "System.Threading.AsyncLocal`1")
@@ -23082,91 +22931,22 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           val alMrKey = "asynclocal_cctor_mr_" + pkgName + "_" + fieldName
           val alMrRow = ctxAddMemberRefForTypeSpec(cctx.lctx, alTsRow, ".ctor", alMrKey, alCtorSig)
           initInsns.add(MNewobj(ctorToken = 0x0A000000 + alMrRow))
-          MObject
-        } else {
-          lowerCctorInitMsil(cctx, cctorInitFctx, initInsns, decl.init, pkgName, fieldName)
+        } else if not isSome(moduleValInitLiteralMsil(cctx, pkgName, fieldName, item)) {
+          // A literal needs no instruction: reads inline it, and `()` is the field's default.
+          val _ = lowerCctorInitMsil(cctx, cctorInitFctx, initInsns, decl.init, pkgName, fieldName)
         }
-        val fieldTy = match decl.ty { case Some(_) -> headerValMsil(cctx, pkgName, fieldName); case None -> valTy }
-        // Every reader of this field was lowered (or will be) against the type
-        // `addPackageTokens` PREDICTED for it, while the field itself takes the
-        // type its initializer really lowers to.  Where the two disagree across
-        // a CLR value type, a read pushes the wrong representation (an `int64`
-        // treated as an `object` reference is dereferenced at the first
-        // `unbox`: an uncatchable AccessViolationException).  Fail the build
-        // instead of emitting that IL.
-        if not isAsyncLocalVal {
-          match mapGet(cctx.staticValMsilTypes, pkgName + "." + fieldName) {
-            case Some(predictedTy) -> {
-              if predictedTy != fieldTy and (isClrValueTypeMsil(predictedTy) or isClrValueTypeMsil(fieldTy)) {
-                cctx.diagnostics.add(
-                  errorDiagnostic(
-                    "F0047",
-                    "cannot determine the type of module-level val '" + fieldName + "' consistently: its initializer is " +
-                      msilValueTypeNameMsil(fieldTy) +
-                      " but readers of the val were typed as " +
-                      msilValueTypeNameMsil(predictedTy) +
-                      "; add an explicit type annotation (`val " +
-                      fieldName +
-                      ": " +
-                      msilValueTypeNameMsil(fieldTy) +
-                      " = ...`)",
-                    decl.init.span
-                  )
-                )
-              }
-            }
-            case None -> ()
-          }
-        }
-        // When the init is a single ldc.i4 (literal Int), inline into constValues
-        // and pass an empty initInsns to avoid generating a .cctor for this field.
-        // All uses of the val in this package will emit ldc.i4 directly.
-        //
-        // Similarly, when the init is `()` (unit literal), lowerExprMsil emits a
-        // single MLdNull.  Reference fields default to null in .NET, so MLdNull +
-        // stsfld is redundant — suppress the .cctor for this case too.  This keeps
-        // the Phase-3 addPackageTokens pre-scan (which treats LUnit as a literal and
-        // never counts a .cctor row) in sync with Phase-4 emit, preventing a
-        // MethodDef-row-count discrepancy that would shift all later packages' tokens
-        // in a multi-package bundle.
-        //
-        // @asyncLocal vals intentionally bypass this block: their initInsns holds the
-        // MNewobj instruction, not MLdNull, and addPackageTokens already reserved the
-        // .cctor row with isLit=false (see isAsyncLocal0 comment in first pre-scan).
-        var sfInitInsns = initInsns
-        if not isAsyncLocalVal and initInsns.count == 1 {
-          match initInsns[0] {
-            case MLdcI4(v) -> {
-              // Reads inline the value through these keys (#2627, #6296), so
-              // the field needs no .cctor initialiser.
-              addConstValueMsil(cctx, pkgName + "/" + fieldName, v, valTy)
-              addConstValueMsil(cctx, pkgName + "." + fieldName, v, valTy)
-              sfInitInsns = newList()
-            }
-            case MLdNull -> {
-              // Unit literal `()` → MLdNull: null is the .NET default for reference
-              // fields, so no .cctor needed (consistent with addPackageTokens treating
-              // LUnit as a literal).  Guard on the source expression so that any
-              // hypothetical future expression that also lowers to MLdNull (but for
-              // which Phase 3 did count a .cctor) does not accidentally suppress it.
-              if isUnitLiteralMsil(decl.init) {
-                sfInitInsns = newList()
-              }
-            }
-            case _ -> {
-            }
-          }
-        }
-        val sfield = MStaticField(
-          flags = FDA_PUBLIC + FDA_STATIC + FDA_INIT_ONLY,
-          name = fieldName,
-          fieldType = fieldTy,
-          constValue = 0,
-          hasLiteral = false,
-          initInsns = sfInitInsns,
-          isHidden = isHiddenValMsil(item, decl)
+        val fieldTy = if isAsyncLocalVal and not isSome(decl.ty) { MObject } else { headerValMsil(cctx, pkgName, fieldName) }
+        staticFields.add(
+          MStaticField(
+            flags = FDA_PUBLIC + FDA_STATIC + FDA_INIT_ONLY,
+            name = fieldName,
+            fieldType = fieldTy,
+            constValue = 0,
+            hasLiteral = false,
+            initInsns = initInsns,
+            isHidden = isHiddenValMsil(item, decl)
+          )
         )
-        staticFields.add(sfield)
       }
       case IEnum(decl) -> {
         // Band-2 #849: CLR enum type.

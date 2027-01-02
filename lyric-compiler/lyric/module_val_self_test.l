@@ -76,7 +76,7 @@ val derivedLit: Int = literalInt
 
 // EPath referencing an earlier literal val
 // ── Non-literal inits (static field path) ─────────────────────────────────────
-// isLiteralI4ExprMsilWithEnv returns false → FieldDef row + ldsfld.
+// Not a literal `moduleValLiteralMsil` inlines: a static field, read with ldsfld.
 val greeting: String = "Hello, World"
 
 val computedSum: Int = 1 + 1

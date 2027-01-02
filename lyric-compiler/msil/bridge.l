@@ -589,7 +589,8 @@ func valInitName(name: in String): String {
 /// AST lowering is its fallback, so the `.cctor` only calls it, in the value's own position (source order is unchanged).  An
 /// `@asyncLocal` value, a pattern binding, a value whose checked declaration carries no type (the checker types an unannotated value, so
 /// that is rare) and a value whose method name a function of the file already has keep their initialiser in the `.cctor`.
-func moduleValInitFuncsMsil(file: in SourceFile): SourceFile {
+func moduleValInitFuncsMsil(cctx: in CodegenCtx, file: in SourceFile): SourceFile {
+  val pkgName = segmentsToString(file.packageDecl.path.segments)
   val taken: Map[String, Bool] = newMap()
   for it0 in file.items {
     match it0.kind {
@@ -603,14 +604,9 @@ func moduleValInitFuncsMsil(file: in SourceFile): SourceFile {
       case IConst(_) -> items.add(it)
       case IVal(decl) -> {
         val named = match decl.pattern.kind { case PBinding(n, _) -> n; case _ -> "" }
-        // Only a literal of its own is folded into one `ldc`: a value initialised from another module value (`val b: Int = a`, `val w: Long = a`)
-        // is hoisted like any computed one, so the typed IR lowers it and the `.cctor` holds a call (D1484).
-        val foldsToLdc = if hasAnnotationMsil(it.annotations, "asyncLocal") {
-          false
-        } else {
-          isLiteralI4ExprMsilWithEnv(decl.init, newMap())
-        }
-        val callInit = not foldsToLdc
+        // Only a literal of its own needs no `.cctor` instruction: a value initialised from another module value
+        // (`val b: Int = a`) is hoisted like any computed one, so the typed IR lowers it and the `.cctor` holds a call (D1484).
+        val callInit = not isSome(moduleValInitLiteralMsil(cctx, pkgName, named, it))
         if callInit and named.length > 0 and isSome(decl.ty) and not hasAnnotationMsil(it.annotations, "asyncLocal") and not taken.containsKey(valInitName(named)) {
           val fname = valInitName(named)
           val noAnns: List[Annotation] = newList()
@@ -1136,6 +1132,7 @@ func noteHeaderDeclsMsil(
     val key = pkgName + "." + v.name
     if not cctx.headerVals.containsKey(key) {
       cctx.headerVals.add(key, v.ty)
+      cctx.headerValDecls.add(key, v)
     }
   }
   for c in pkg.configs {
@@ -1672,7 +1669,7 @@ pub func compileToMsilWithVersion(
   // The module-level values whose initialisers are lowered by the typed IR become `__val_init_<name>()` functions (D1346).  A function used as
   // a value, a lambda and a lambda default are built from the typed IR at the place they are used, so the file has no thunk and no lifted
   // lambda (D1527).  `@library` extern funcs become P/Invoke methods (D158).
-  val fnRefFile = moduleValInitFuncsMsil(weavedFile)
+  val fnRefFile = moduleValInitFuncsMsil(cctx, weavedFile)
   val liftedWithErased = pipeCBindingsToFuncs(fnRefFile)
   // A package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
   val liftedFile = pipeCBindingsToFuncs(pipeDropErasedOwnMembers(fnRefFile))
@@ -2583,7 +2580,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     // filtering).
     val weaved = pipeFinishWeave(perPkgFiles[li])
     // See the matching single-file comment above.
-    val fnRefPkgFile = moduleValInitFuncsMsil(weaved)
+    val fnRefPkgFile = moduleValInitFuncsMsil(cctx, weaved)
     val liftedWithErased = pipeCBindingsToFuncs(fnRefPkgFile)
     // A package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
     val lifted = pipeCBindingsToFuncs(pipeDropErasedOwnMembers(fnRefPkgFile))
