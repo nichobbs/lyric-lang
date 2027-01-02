@@ -24,11 +24,24 @@ lyric_bin="${LYRIC_BIN:-./bin/lyric}"
 work="$(mktemp -d "${TMPDIR:-/tmp}/jvm-via-tir.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
+# build_reporting <stderr-file> <lyric build arguments...>: runs `lyric build` with stderr in <stderr-file> (the census) and stdout beside it.  A build that fails prints both and ends the run, so a compiler crash is not a silent exit 1.
+build_reporting() {
+  local log="$1"
+  shift
+  local rc=0
+  "$lyric_bin" build "$@" 2> "$log" > "$log.stdout" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "::error::lyric build failed (exit $rc): $*"
+    cat "$log.stdout" "$log"
+    exit 1
+  fi
+}
+
 # check_fixture <name> <expected census line> <expected output (printf format)>
 check_fixture() {
   local name="$1" census="$2" expected="$3"
   local src="scripts/ci/jvm-via-tir/$name.l"
-  "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.tir.jar" 2> "$work/$name.census.txt" >/dev/null
+  build_reporting "$work/$name.census.txt" --target jvm --via-tir "$src" -o "$work/$name.tir.jar"
   cat "$work/$name.census.txt"
   java -jar "$work/$name.tir.jar" > "$work/$name.tir.out"
   grep -q "^jvm via-TIR: $census functions lowered from TIR" "$work/$name.census.txt" || {
@@ -49,7 +62,7 @@ check_fixture() {
 check_tir_output() {
   local name="$1" census="$2" expected="$3"
   local src="scripts/ci/jvm-via-tir/$name.l"
-  "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.tir.jar" 2> "$work/$name.census.txt" >/dev/null
+  build_reporting "$work/$name.census.txt" --target jvm --via-tir "$src" -o "$work/$name.tir.jar"
   cat "$work/$name.census.txt"
   grep -q "^jvm via-TIR: $census functions lowered from TIR" "$work/$name.census.txt" || {
     echo "::error::$name: expected the census '$census functions lowered from TIR'"
@@ -417,7 +430,7 @@ printf '12\n8\n' | diff -u - "$work/id_tir.out"
 # A generic of a third package is instantiated at types of two packages, and a function of another package is used as a value (D1257):
 # the AST copies are matched to their instances and `A.update` is a function reference. Every function is lowered from TIR.
 ssf=scripts/ci/jvm-via-tir/crosspkgvalue/lyric.toml
-"$lyric_bin" build --manifest "$ssf" --target jvm --via-tir -o "$work/ss_tir.jar" 2> "$work/ss_census.txt" >/dev/null
+build_reporting "$work/ss_census.txt" --manifest "$ssf" --target jvm --via-tir -o "$work/ss_tir.jar"
 cat "$work/ss_census.txt"
 java -jar "$work/ss_tir.jar" > "$work/ss_tir.out" 2>/dev/null
 printf '3\nx!!\n' | diff -u - "$work/ss_tir.out"
@@ -429,7 +442,7 @@ fi
 # call through `Holder[Int]` (a default method included) and a field read of `Win[2]` in the consumer's instance of `Win.sum` are lowered from
 # TIR, with the classes and descriptors the declaring package emits.  Every function is lowered.
 rgf=scripts/ci/jvm-via-tir/restoredgeneric/lyric.toml
-"$lyric_bin" build --manifest "$rgf" --target jvm --via-tir -o "$work/rg_tir.jar" 2> "$work/rg_census.txt" >/dev/null
+build_reporting "$work/rg_census.txt" --manifest "$rgf" --target jvm --via-tir -o "$work/rg_tir.jar"
 cat "$work/rg_census.txt"
 java -jar "$work/rg_tir.jar" > "$work/rg_tir.out" 2>/dev/null
 printf '3\n4\n9\nz\n9\n' | diff -u - "$work/rg_tir.out"
@@ -440,7 +453,7 @@ fi
 # Arithmetic on a range-typed operand is of the underlying type and is checked where it is assigned, so the fourth increment of a
 # variable in `0 ..= 3` panics (D1281); a sum bound to an unrefined `val` and a negation are
 # not checked.
-"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/rangearith.l -o "$work/ra.tir.jar" 2> "$work/ra.census.txt" >/dev/null
+build_reporting "$work/ra.census.txt" --target jvm --via-tir scripts/ci/jvm-via-tir/rangearith.l -o "$work/ra.tir.jar"
 cat "$work/ra.census.txt"
 java -jar "$work/ra.tir.jar" > "$work/ra.tir.out" 2> "$work/ra.tir.err" && { echo "::error::rangearith (TIR) did not panic"; exit 1; }
 printf '3\n11\n-2\n' | diff -u - "$work/ra.tir.out"
@@ -454,7 +467,7 @@ fi
 # by each argument's whole package path, so each type has its own copy and the AST lowering no longer rejects (J009) or
 # miscompiles (ClassCastException) the program. Outputs are identical on both lowerings and every function is lowered from TIR.
 snf=scripts/ci/jvm-via-tir/samename/lyric.toml
-"$lyric_bin" build --manifest "$snf" --target jvm --via-tir -o "$work/sn_tir.jar" 2> "$work/sn_census.txt" >/dev/null
+build_reporting "$work/sn_census.txt" --manifest "$snf" --target jvm --via-tir -o "$work/sn_tir.jar"
 cat "$work/sn_census.txt"
 java -jar "$work/sn_tir.jar" > "$work/sn_tir.out" 2>/dev/null
 printf '1\nx\n3\nx!!\n' | diff -u - "$work/sn_tir.out"
@@ -499,7 +512,7 @@ check_fixture recordcopyarray "3 of 3" 'zb|ay|22|1\n'
 check_fixture strconcat "8 of 8" 'n=-42\nl=9000000000\nb=true\ny=200\nu=3000000000 v=18446744073709551615\nd=1500\na1b2c\n'
 # Integer overflow panics (D163): the last line overflows uncaught.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
-"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.tir.jar" 2> "$work/o.census.txt" >/dev/null
+build_reporting "$work/o.census.txt" --target jvm --via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.tir.jar"
 cat "$work/o.census.txt"
 grep -q '^jvm via-TIR: 10 of 10 functions lowered from TIR' "$work/o.census.txt" || {
   echo "::error::expected every function of overflow.l to be lowered from TIR"
@@ -513,7 +526,7 @@ want_msg='Exception in thread "main" java.lang.RuntimeException: arithmetic over
 echo "overflow: output as specified and the final overflow panics"
 # Contract clauses (D939): the fixture with a violated precondition panics with the clause's message.
 contracts_expected='5\n10\n0\n4\n'
-"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/contracts.l -o "$work/c.tir.jar" 2> "$work/c.census.txt" >/dev/null
+build_reporting "$work/c.census.txt" --target jvm --via-tir scripts/ci/jvm-via-tir/contracts.l -o "$work/c.tir.jar"
 cat "$work/c.census.txt"
 grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/c.census.txt" || {
   echo "::error::expected every function of contracts.l to be lowered from TIR"
@@ -528,7 +541,7 @@ want_msg='Exception in thread "main" java.lang.RuntimeException: PreconditionVio
 echo "contracts: output as specified and the violation panics"
 # The clauses an `impl` member inherits from an interface of its own file (D1032, D1159): the member lowers from TIR
 # and asserts them; a violated inherited `ensures:` panics with the clause's message.
-"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/ifacecontracts.l -o "$work/i.tir.jar" 2> "$work/i.census.txt" >/dev/null
+build_reporting "$work/i.census.txt" --target jvm --via-tir scripts/ci/jvm-via-tir/ifacecontracts.l -o "$work/i.tir.jar"
 cat "$work/i.census.txt"
 grep -qE '^jvm via-TIR: ([0-9]+) of \1 functions lowered from TIR' "$work/i.census.txt" || {
   echo "::error::expected every function of ifacecontracts.l to be lowered from TIR"
@@ -541,7 +554,7 @@ want_msg='Exception in thread "main" java.lang.RuntimeException: PostconditionVi
 [ "$tir_msg" = "$want_msg" ] || { echo "::error::the violated inherited clause panics with '$tir_msg', expected '$want_msg'"; exit 1; }
 echo "ifacecontracts: output as specified and the inherited violation panics"
 # A derived result outside a distinct type's range panics through `from` (D1255).
-"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/distinctoverflow.l -o "$work/do.tir.jar" 2> "$work/do.census.txt" >/dev/null
+build_reporting "$work/do.census.txt" --target jvm --via-tir scripts/ci/jvm-via-tir/distinctoverflow.l -o "$work/do.tir.jar"
 grep -q '^jvm via-TIR: 2 of 2 functions lowered from TIR' "$work/do.census.txt" || {
   echo "::error::expected every function of distinctoverflow.l to be lowered from TIR"
   cat "$work/do.census.txt"
@@ -557,7 +570,7 @@ echo "distinctoverflow: the range violation panics"
 # The inferred result of a lambda over a range-typed parameter is not range-checked (D1285): `f(two())` yields 4, outside the range.
 check_fixture lamrange "2 of 2" 'true\n'
 # A `UInt` range with bounds above 2^31 compares unsigned (D1265).  The AST path's signed check is wrong for it (#9786), so only the TIR path runs.
-"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unsignedhigh.l -o "$work/uh.tir.jar" 2> "$work/uh.census.txt" >/dev/null
+build_reporting "$work/uh.census.txt" --target jvm --via-tir scripts/ci/jvm-via-tir/unsignedhigh.l -o "$work/uh.tir.jar"
 grep -q '^jvm via-TIR: 2 of 2 functions lowered from TIR' "$work/uh.census.txt" || {
   echo "::error::expected every function of unsignedhigh.l to be lowered from TIR"
   cat "$work/uh.census.txt"
@@ -591,7 +604,7 @@ check_fixture rangecmp "7 of 7" 'true\ntrue\nfalse\n6\n3\ntrue\n'
 # `==` and `!=` on `String?` operands are `Objects.equals` (D1328), so a host call's string result compares with another without a fallback.
 check_fixture nullablestrings "4 of 4" 'yes\nno\nno\nyes\n'
 # An absent `String?` equals itself and no present string; the AST path's `equals` throws on it, so only the TIR path runs.
-"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/nullablestringsabsent.l -o "$work/nsa.tir.jar" 2> "$work/nsa.census.txt" >/dev/null
+build_reporting "$work/nsa.census.txt" --target jvm --via-tir scripts/ci/jvm-via-tir/nullablestringsabsent.l -o "$work/nsa.tir.jar"
 cat "$work/nsa.census.txt"
 java -jar "$work/nsa.tir.jar" > "$work/nsa.tir.out"
 printf 'yes\nno\nno\nyes\nno\n' | diff -u - "$work/nsa.tir.out"
@@ -603,7 +616,7 @@ grep -q '^jvm via-TIR: 4 of 4 functions lowered from TIR' "$work/nsa.census.txt"
 # binding and a compound assignment.
 check_fixture doublerange "6 of 6" '0.25\n0.5\n50\n-1.5\n1.25\n0.999\n1\n'
 # A NaN lies in no range: it panics `RangeViolated`, naming the range.
-"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/doublerangepanic.l -o "$work/dp.tir.jar" 2> "$work/dp.census.txt" >/dev/null
+build_reporting "$work/dp.census.txt" --target jvm --via-tir scripts/ci/jvm-via-tir/doublerangepanic.l -o "$work/dp.tir.jar"
 cat "$work/dp.census.txt"
 java -jar "$work/dp.tir.jar" > "$work/dp.tir.out" 2> "$work/dp.tir.err" && { echo "::error::doublerangepanic (TIR) did not panic"; exit 1; }
 printf '0.75\n' | diff -u - "$work/dp.tir.out"
@@ -621,7 +634,7 @@ check_fixture implgenericmember "3 of 3" '8\nz\n3a\n'
 # Zero-filled arrays of an enum, of a record with an enum field and of `ref record`s: written out as nodes under the JVM policy (D1362).
 check_fixture arrayzeros "1 of 1" 'true\ntrue\n0\n5\n0\n'
 # The `Float` form: a NaN lies in no range either (D1327).
-"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/floatrangepanic.l -o "$work/fp.tir.jar" 2> "$work/fp.census.txt" >/dev/null
+build_reporting "$work/fp.census.txt" --target jvm --via-tir scripts/ci/jvm-via-tir/floatrangepanic.l -o "$work/fp.tir.jar"
 cat "$work/fp.census.txt"
 java -jar "$work/fp.tir.jar" > "$work/fp.tir.out" 2> "$work/fp.tir.err" && { echo "::error::floatrangepanic (TIR) did not panic"; exit 1; }
 printf '0.75\n' | diff -u - "$work/fp.tir.out"
@@ -635,7 +648,7 @@ grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/fp.census.txt" 
   exit 1
 }
 # A compound assignment that leaves the range panics `RangeViolated`; the message names the function and the variable, as the AST path's does (#9888).
-"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.tir.jar" 2> "$work/rp.census.txt" >/dev/null
+build_reporting "$work/rp.census.txt" --target jvm --via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.tir.jar"
 grep -q '^jvm via-TIR: 2 of 2 functions lowered from TIR' "$work/rp.census.txt" || {
   echo "::error::expected every function of rangeopspanic.l to be lowered from TIR"
   cat "$work/rp.census.txt"
@@ -656,7 +669,7 @@ check_fixture captureinout "3 of 3" 'run=15\n'
 # A member of a generic record of another package called at two instantiations in one function (#9952, D1351): the member's declared
 # signature is recorded from its declaration, not from the first call, so the second call verifies and lowers from TIR.
 tif=scripts/ci/jvm-via-tir/twoinst/lyric.toml
-"$lyric_bin" build --manifest "$tif" --target jvm --via-tir -o "$work/ti_tir.jar" 2> "$work/ti_census.txt" >/dev/null
+build_reporting "$work/ti_census.txt" --manifest "$tif" --target jvm --via-tir -o "$work/ti_tir.jar"
 cat "$work/ti_census.txt"
 java -jar "$work/ti_tir.jar" > "$work/ti_tir.out" 2>/dev/null
 printf '3\nq\n' | diff -u - "$work/ti_tir.out"
@@ -735,7 +748,7 @@ java -Xverify:all -jar "$work/layoutsig.tir.jar" 2>/dev/null | diff -u "$work/la
 # The package that declares the generic holds its instances: a consumer calls the declaring package's exported functions, which build
 # `Box[UInt]` and `Box[ULong]` there and call their members directly and through the interface (D1540).  The consumer never names an instance.
 lc=scripts/ci/jvm-via-tir/layoutcross/lyric.toml
-"$lyric_bin" build --manifest "$lc" --target jvm --via-tir -o "$work/lc_tir.jar" 2> "$work/lc_census.txt" >/dev/null
+build_reporting "$work/lc_census.txt" --manifest "$lc" --target jvm --via-tir -o "$work/lc_tir.jar"
 cat "$work/lc_census.txt"
 java -jar "$work/lc_tir.jar" > "$work/lc_tir.out" 2>/dev/null
 printf '<3000000000>\n<18446744073709551615>\n' | diff -u - "$work/lc_tir.out"

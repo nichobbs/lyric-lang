@@ -1,7 +1,7 @@
 //! jvm/codegen/06_items.l — Jvm.Codegen: function/record/union lowering and package entry.
 //!
 //! Part of the Jvm.Codegen package (split from codegen.l; see docs/44 J0).
-//! lowerFuncDecl/lowerRecordDecl/lowerUnionDecl, makeFuncCtx helpers, async-generator
+//! lowerFuncDecl/lowerUnionDecl, makeFuncCtx helpers, async-generator
 //! synthesis, IImpl pre-pass helpers, and the codegenPackage entry point.
 package Jvm.Codegen
 
@@ -309,25 +309,6 @@ func drainTirEmitted(
   }
 }
 
-/// The instance method `fn` of the record `recordName` lowered from the typed IR, tried BEFORE the AST lowering (docs/70 phase 4b part 21,
-/// D1125): the descriptor is `lowerRecordMethod`'s own derivation, made without lowering the body, so a body the typed IR takes is never lowered
-/// from the AST (whose generic calls have no specialised copy once the AST monomorphiser is skipped).  None when the AST lowering is to run.
-func tirFirstRecordMethod(
-  tir: in List[TirLower.TirUnitInput],
-  env: in TirLower.TirLowerEnv,
-  headers: in JvmHeaders,
-  recordName: in String,
-  fn: in FunctionDecl,
-  pkgName: in String,
-): Option[LFunc] {
-  if tir.count == 0 {
-    return None
-  }
-  val cls = pkgName + "/" + recordName
-  val types = memberSigTypes(Some(value = headers), pkgName, cls, fn.name, Some(value = fn), fn.params, 0)
-  TirLower.tirTryMethod(tir[0], env, recordName, fn.name, fn.name, types.params, types.ret, false)
-}
-
 /// The class the members of `decl` belong to: the target's own class, or for another package's type the holder
 /// class in `pkgName` named after the target as written (`implClassNameJvm`), which the typed IR's calls name.
 func implTargetClassJvm(file: in SourceFile, decl: in ImplDecl, pkgName: in String): String {
@@ -393,25 +374,6 @@ func tirFirstForeignImplMethod(
   }
   val types = memberSigTypes(Some(value = headers), pkgName, targetClass, fn.name, Some(value = fn), fn.params, 0)
   TirLower.tirTryForeignImplMethod(tir[0], env, implOwnerName(pkgName, targetClass), fn.name, types.params, types.ret)
-}
-
-/// The default method `fn` of the (generic or not) interface `ifaceName`, lowered from the typed IR as the interface's own
-/// instance method (docs/70 phase 4b part 22, D1419): the descriptor is the AST lowering's (the interface's type parameters erase to
-/// `Object`), and the receiver is the interface.  None when the AST lowering is to run.
-func tirFirstInterfaceDefault(
-  tir: in List[TirLower.TirUnitInput],
-  env: in TirLower.TirLowerEnv,
-  headers: in JvmHeaders,
-  pkgName: in String,
-  ifaceName: in String,
-  fn: in FunctionDecl,
-): Option[LFunc] {
-  if tir.count == 0 {
-    return None
-  }
-  val cls = pkgName + "/" + ifaceName
-  val types = memberSigTypes(Some(value = headers), pkgName, cls, fn.name, Some(value = fn), fn.params, 0)
-  TirLower.tirTryMethod(tir[0], env, ifaceName, fn.name, fn.name, types.params, types.ret, false)
 }
 
 /// A member or function the typed IR did not lower is counted in the unit's census when it was not already, so the build ends in `J0010` for it
@@ -656,42 +618,31 @@ func recordComparesByFieldsJvm(decl: in TTypeDecl): Bool {
   }
 }
 
-pub func lowerRecordDecl(
-  decl: in RecordDecl,
-  header: in JvmHeaderType,
+// The class of a record or exposed record (docs/70 phase 4b): its fields, then the methods its declaration gives a body
+// (D1125: lowered from the typed IR), then those of the `impl` blocks for it (`implMethods`), and the structural
+// `equals`/`hashCode` overrides.  A method is a true instance method (slot 0 = `this`), so that `rec.m(args)` is an
+// `invokevirtual` (#2865); it takes the descriptor every call of it takes (`jvmMethodCall`), where the record's type
+// parameters are `Object`.  The record's `<init>` is synthesised from the fields by `Jvm.Lowering.lowerRecord`.
+func recordClassFromDecl(
+  h: in JvmHeaderType,
   headers: in JvmHeaders,
   pkgName: in String,
-  caseFields: in Map[String, List[JvmCaseField]],
-  autoFfi: in AutoFfiCtx,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
+  ifaces: in List[String],
+  implMethods: in List[LFunc],
+  // #6596: field names the whole-build write-safety audit found written through a shape V0015 doesn't resolve; see
+  // `Msil.Codegen.lowerRecordMsil` and `Lyric.ModeChecker.computeFieldLockSafetyForBuild`.  Empty when the caller never
+  // ran the audit, so an un-audited caller locks every non-`var` field.
+  unsafeFieldLockNames: in Map[String, Bool],
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-  // #6596: field NAMES the whole-build write-safety audit found written
-  // through a shape V0015 doesn't resolve — see `Msil.Codegen.lowerRecordMsil`'s
-  // matching comment and `Lyric.ModeChecker.computeFieldLockSafetyForBuild`'s
-  // doc comment for the full rationale.  Empty when the caller never ran the
-  // audit, so an un-audited caller locks every non-`var` field exactly as
-  // before this fix.
-  unsafeFieldLockNames: in Map[String, Bool],
-  // The unit's typed IR and its lowering environment (zero or one of each): a method the typed IR takes is not lowered from the AST (D1125).
-  tir: in List[TirLower.TirUnitInput] = newList(),
-  tirEnvs: in List[TirLower.TirLowerEnv] = newList(),
 ): LRecord {
-  val className = pkgName + "/" + decl.name
-  // Generic type params erase to `Object` (docs/44 M-1 / Q-J001) so a `T`-typed
-  // field on a generic record (e.g. `Box[T] { value: T }`) is declared `Object`.
-  val tps = genericParamNames(decl.generics)
-
   val fields: List[LField] = newList()
-  for f in header.decl.fields {
-    // A non-`var` field additionally gets ACC_FINAL (0x0010, issue #1815 part 2a): the JVM verifier then rejects
-    // any `putfield` outside this class's own `<init>`, backstopping the mode checker's V0015 diagnostic (see
-    // `Msil.Codegen.lowerRecordMsil`'s twin for the safety rationale, D-progress-706).  #6596: a field the
-    // whole-build write-safety audit could not vouch for is also left unlocked rather than risk a `putfield` the
-    // verifier rejects with `IllegalAccessError`.
+  for f in h.decl.fields {
+    // A non-`var` field additionally gets ACC_FINAL (0x0010, issue #1815 part 2a): the JVM verifier then rejects any
+    // `putfield` outside this class's own `<init>`, backstopping the mode checker's V0015 diagnostic (D-progress-706).
+    // A field the write-safety audit could not vouch for is left unlocked (#6596).
     val skipLock = f.mutable or unsafeFieldLockNames.containsKey(f.name)
     fields.add(
       LField(
@@ -701,49 +652,49 @@ pub func lowerRecordDecl(
       )
     )
   }
-
-  // The record's `<init>(field…)V` constructor is synthesised from the field
-  // list by `Jvm.Lowering.lowerRecord` (LRecord → ClassFile); it is NOT added
-  // here, otherwise the class would carry two identical `<init>` methods
-  // (ClassFormatError "Duplicate method <init>" at load).
   val methods: List[LFunc] = newList()
-
-  // Lower any RMFunc members as true non-static instance methods (slot 0 =
-  // `this`, flags 0x0001).  A record method call `rec.m(args)` lowers to
-  // `invokevirtual <recordClass>.m` at the call site, so emitting them static (as a top-level `func`) makes the JVM
-  // reject the call ("Expecting non-static method") (#2865).  `lowerRecordMethod`
-  // sets `selfClass` so bare field references resolve through `this`, and erases
-  // the record's generic type params to `Object` in the descriptor (docs/44 J4).
-  // A body-less RMFunc signature is skipped (records carry no abstract methods).
-  // Lambdas inside a record method still register their synthesised closure
-  // inner class into the package-shared accumulator (#2864) via the threaded
-  // `closureAcc`.
-  var mi = 0
-  while mi < decl.members.count {
-    match decl.members[mi] {
-      case RMFunc(fn) -> {
-        match fn.body {
-          case Some(b) -> {
-            val taken = if tirEnvs.count > 0 {
-              tirFirstRecordMethod(tir, tirEnvs[0], headers, decl.name, fn, pkgName)
-            } else {
-              None
-            }
-            match taken {
-              case Some(f) -> methods.add(f)
-              case None -> noteNoTirLowering(tir, decl.name, fn.name)
-            }
-          }
-          case None -> ()
-        }
-      }
-      case _ -> {
-      }
+  for m in h.decl.members {
+    if not m.hasBody {
+      continue
     }
-    mi = mi + 1
+    match tirMethodOfDecl(headers, h, m, tir, tirEnv) {
+      case Some(f) -> methods.add(f)
+      case None -> noteNoTirLowering(tir, h.decl.name, m.name)
+    }
+    drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
   }
+  for f in implMethods.toArray() {
+    methods.add(f)
+  }
+  appendDeriveOverridesJvm(methods, h.cls, fields, h.decl, usedRuntimeHelpers)
+  LRecord(className = h.cls, fields = fields, methods = methods, implementsIfaces = ifaces)
+}
 
-  LRecord(className = className, fields = fields, methods = methods, implementsIfaces = newList())
+// The member `m` of the type `h` lowered from the typed IR, with the descriptor every call of it takes.  None when the
+// typed IR does not lower it; the unit's census says why.
+func tirMethodOfDecl(
+  headers: in JvmHeaders,
+  h: in JvmHeaderType,
+  m: in TMemberDecl,
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
+): Option[LFunc] {
+  if tir.count == 0 {
+    return None
+  }
+  val types = declaredMethodTypes(headers, h, m)
+  TirLower.tirTryMethod(tir[0], tirEnv, h.decl.name, m.name, m.name, types.params, types.ret, false)
+}
+
+// The descriptor of the member `m` of the type `h` (`jvmMethodCall`), reporting J031 when the build declares none.
+func declaredMethodTypes(headers: in JvmHeaders, h: in JvmHeaderType, m: in TMemberDecl): JvmSigTypes {
+  match jvmMethodCall(headers, m.sym.id, h.cls, m.name, m.params.count) {
+    case Some(call) -> call.types
+    case None -> {
+      headers.sigs.errors.add("error[J031]: the typed IR declares no signature for " + h.cls + "#" + m.name)
+      placeholderSigTypes(m.params.count)
+    }
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1137,17 +1088,11 @@ union WireTopoResult {
   case WTRCycle(path: List[String])
 }
 
-// The wire `decl` as `LWire` from its typed-IR initialisers (`tirWireInits`, which has already agreed the field types with the AST's).
+// The wire `decl` as `LWire` from its typed-IR initialisers (`tirWireInits`, which has already agreed the field types with the
+// signatures the call sites use).
 func wireFromTir(
-  decl: in WireDecl, className: in String, tw: in TirLower.TirWireInits, unit: in TirLower.TirUnitInput
+  decl: in TWireDecl, className: in String, tw: in TirLower.TirWireInits, unit: in TirLower.TirUnitInput
 ): LWire {
-  val exposes: List[String] = newList()
-  for m in decl.members {
-    match m {
-      case WMExpose(n, _) -> exposes.add(n)
-      case _ -> ()
-    }
-  }
   val providedParams: List[LWireParam] = newList()
   for p in tw.provided {
     providedParams.add(LWireParam(name = p.name, valType = p.valTy))
@@ -1159,24 +1104,17 @@ func wireFromTir(
     )
   }
   unit.census.wiresLowered.add(decl.name)
-  LWire(className = className, providedParams = providedParams, bindings = bindings, exposes = exposes)
+  LWire(className = className, providedParams = providedParams, bindings = bindings, exposes = decl.exposes)
 }
 
-// The JVM type of each member of `decl` with a written type, by the member's name (a `bind` by its interface's simple name): the types the
-// registered accessor signatures and the call sites use, from the typed IR's wire members, which `tirWireInits` checks its initialisers against.
-// An unannotated `val` has no entry: its field is private to the wire class and nothing outside it reads it.
-func wireMemberTypes(decl: in WireDecl, pkgName: in String, headers: in JvmHeaders): Map[String, JvmType] {
+// The JVM type each member of `decl` that a caller can see (a `@provided` argument of `bootstrap`, or the result of an accessor of an
+// exposed binding) has in the registered signature, by the member's name.  The other members are private to the wire class.
+func wireMemberTypes(decl: in TWireDecl, pkgName: in String, headers: in JvmHeaders): Map[String, JvmType] {
   val tys: Map[String, JvmType] = newMap()
   for m in decl.members {
-    val name = match m {
-      case WMProvided(n, _, _) -> n
-      case WMSingleton(n, _, _, _) -> n
-      case WMLocal(n, Some(_), _, _) -> n
-      case WMBind(iface, _, _) -> match iface.kind { case TRef(path) -> lastSegment(path); case _ -> "__bind" }
-      case _ -> ""
-    }
-    if name.length > 0 {
-      tys.add(name, jvmWireMemberSigTy(headers, pkgName, decl.name, name))
+    val isProvided = match m.kind { case TwProvided -> true; case _ -> false }
+    if isProvided or listContains(decl.exposes, m.name) {
+      tys.add(m.name, jvmWireMemberSigTy(headers, pkgName, decl.name, m.name))
     }
   }
   tys
@@ -1187,35 +1125,184 @@ func wireMemberTypes(decl: in WireDecl, pkgName: in String, headers: in JvmHeade
 // return); `lowerWire` emits a private static field per binding, a `bootstrap()`
 // that runs every binding initialiser then `putstatic`s it, and a public static
 // accessor for each `expose`d binding.  A binding initialiser may reference an
-// earlier binding by name — the shared `wireCtx` resolves such a reference to a
-// `getstatic` on the wire class so the dependency graph wires up in order.
-// Also handles WMProvided (@provided params become bootstrap() arguments stored
-// to private static fields) and WMBind (registers interface → provider mapping).
+// earlier binding by name — the typed IR's initialisers (D1444) resolve such a
+// reference to a `getstatic` on the wire class so the dependency graph wires up in order.
+// Also handles `@provided` members (they become `bootstrap()` arguments stored
+// to private static fields) and `bind` (the interface to provider mapping).
 func buildWire(
-  decl: in WireDecl,
+  decl: in TWireDecl,
   pkgName: in String,
-  caseFields: in Map[String, List[JvmCaseField]],
-  autoFfi: in AutoFfiCtx,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
-  closureAcc: in List[LClosure],
-  usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-  tir: in List[TirLower.TirUnitInput],
+  unit: in TirLower.TirUnitInput,
   tirEnv: in TirLower.TirLowerEnv,
   headers: in JvmHeaders,
 ): LWire {
   val className = pkgName + "/" + decl.name
-  if tir.count == 0 {
-    panic("internal error: wire '" + decl.name + "' reached the JVM backend with no typed IR")
-  }
-  // The typed IR's initialisers (D1444) are the only ones.  `tirWireInits` counts a wire it does not lower in the unit's census
-  // (`wireFallbacks`, with the reason), so the build ends in `J0010` naming it, as for a function (D1125, D1438); the placeholder returned
-  // for it is never written.
-  match TirLower.tirWireInits(tir[0], tirEnv, decl.name, wireMemberTypes(decl, pkgName, headers)) {
-    case Some(tw) -> wireFromTir(decl, className, tw, tir[0])
+  // `tirWireInits` counts a wire it does not lower in the unit's census (`wireFallbacks`, with the reason), so the build ends in
+  // `J0010` naming it, as for a function (D1125, D1438); the placeholder returned for it is never written.
+  match TirLower.tirWireInits(unit, tirEnv, decl.name, wireMemberTypes(decl, pkgName, headers)) {
+    case Some(tw) -> wireFromTir(decl, className, tw, unit)
     case None -> LWire(className = className, providedParams = newList(), bindings = newList(), exposes = newList())
+  }
+}
+
+// A `wire`, `config`, record or interface of the file that the typed IR does not carry (it did not build) is a build error, not a class
+// left out of the jar.
+func noteMissingDecls(
+  tir: in List[TirLower.TirUnitInput],
+  headers: in JvmHeaders,
+  pkgName: in String,
+  file: in SourceFile,
+): Unit {
+  for item in file.items {
+    match item.kind {
+      // Panics (J028) when the type has no declaration.
+      case IInterface(decl) -> {
+        val _ = jvmHeaderOfClass(headers, pkgName + "/" + decl.name)
+      }
+      case IRecord(decl) -> {
+        val _ = jvmHeaderOfClass(headers, pkgName + "/" + decl.name)
+      }
+      case IExposedRec(decl) -> {
+        val _ = jvmHeaderOfClass(headers, pkgName + "/" + decl.name)
+      }
+      case IWire(decl) -> {
+        var found = false
+        if tir.count > 0 {
+          for w in tir[0].pkg.wires {
+            if w.name == decl.name {
+              found = true
+            }
+          }
+        }
+        if not found {
+          noteNoTirLowering(tir, "wire", decl.name)
+        }
+      }
+      case IConfig(decl) -> {
+        var found = false
+        if tir.count > 0 {
+          for c in tir[0].pkg.configs {
+            if c.name == decl.name {
+              found = true
+            }
+          }
+        }
+        if not found {
+          noteNoTirLowering(tir, "config", decl.name)
+        }
+      }
+      case _ -> ()
+    }
+  }
+}
+
+// The static-field holder class `<pkgName>/<block>` of a `config` block (D046 / docs/25-config-blocks.md), JVM parity with the
+// MSIL `.cctor` static-field path (`Msil.Codegen`/`Msil.Lowering.lowerMConfig`): `ACC_PUBLIC + ACC_SUPER` (the MSIL side
+// additionally marks its twin `sealed`, immaterial here since access is purely by `getstatic`), one `public static final` field
+// per config field, filled by a synthesised `<clinit>` that reads each field's env var and falls back to the declared default
+// (or aborts with exit code 78 for a required field).  Empty blocks emit nothing, matching `Msil.Codegen`'s guard.
+func buildConfig(decl: in TConfigDecl, pkgName: in String, headers: in JvmHeaders): List[LPackageItem] {
+  val res: List[LPackageItem] = newList()
+  if decl.fields.count == 0 {
+    return res
+  }
+  val cfgFields: List[LConfigField] = newList()
+  for cf in decl.fields {
+    val fTy = jvmConfigFieldSigTy(headers, pkgName, decl.name, cf.name)
+    val envVarName = deriveConfigEnvVarNameJvm(pkgName, decl.name, cf.name)
+    val hasDefault = match cf.dflt { case Some(_) -> true; case None -> false }
+    val defaultInsnsList: List[LInsn] = newList()
+    match cf.dflt {
+      case Some(lit) -> if not emitConfigDefaultLiteralJvm(fTy, lit, defaultInsnsList) {
+        // A silent fall-through here leaves the field at its zero-initialised value regardless of the declared default;
+        // the front-end's G0010 guard rejects these shapes before codegen (mirrors the MSIL ICE panic).
+        panic(
+          "Jvm.Codegen ICE: config default for '" + decl.name + "." + cf.name +
+            "' is not a literal of the declared type — the type checker (G0010) should have rejected this"
+        )
+      }
+      case None -> ()
+    }
+    val requiredMsg = if hasDefault {
+      ""
+    } else {
+      "error: required config field " + decl.name + "." + cf.name + " (env var " + envVarName + ") is not set"
+    }
+    val parseMsg = "error: config field " + decl.name + "." + cf.name + " (env var " + envVarName + ") is not a valid " +
+      configFieldTypeLabelJvm(cf.ty) +
+      " (G0003)"
+    val cr = configFieldRangeJvm(cf.ty)
+    cfgFields.add(
+      LConfigField(
+        name = cf.name,
+        fieldType = fTy,
+        envVarName = envVarName,
+        hasDefault = hasDefault,
+        defaultInsns = defaultInsnsList,
+        requiredErrMsg = requiredMsg,
+        parseErrMsg = parseMsg,
+        hasMin = cr.hasMin,
+        hasMax = cr.hasMax,
+        upperExclusive = cr.upperExclusive,
+        minI = cr.minI,
+        maxI = cr.maxI,
+        minF = cr.minF,
+        maxF = cr.maxF,
+        rangeErrMsg = if cr.hasMin or cr.hasMax {
+          "error: config field " + decl.name + "." + cf.name + " (env var " + envVarName + ") is outside its range " + cr.desc
+        } else {
+          ""
+        }
+      )
+    )
+  }
+  res.add(LPConfig(ns = pkgName, blockName = decl.name, fields = cfgFields))
+  res
+}
+
+// The JVM interface class of each interface the package declares: one abstract method per member without a body, and the
+// default methods (docs/70 phase 4b part 22, D1419) as true instance methods, lowered from the typed IR.  A default method
+// is called with `invokeinterface` (#3687), so it must not be static; its descriptor is the one every call of the member
+// takes (`jvmMethodCall`), where the interface's type parameters are `Object`.
+func addInterfaceClasses(
+  headers: in JvmHeaders,
+  pkgName: in String,
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
+  closureAcc: in List[LClosure],
+  usedRuntimeHelpers: in List[String],
+  items: in List[LPackageItem],
+): Unit {
+  for h in headers.all {
+    if h.pkg != pkgName {
+      continue
+    }
+    match h.decl.kind {
+      case TdInterface -> {
+        val abstractMethods: List[MethodInfo] = newList()
+        val concreteFuncs: List[LFunc] = newList()
+        val emptyAttrs: List[Attribute] = newList()
+        for m in h.decl.members {
+          val types = declaredMethodTypes(headers, h, m)
+          if not m.hasBody {
+            abstractMethods.add(
+              makeMethodInfo(ACC_PUBLIC + ACC_ABSTRACT, m.name, buildDescriptor(types.params, types.ret), emptyAttrs)
+            )
+          } else {
+            val lowered = tirMethodOfDecl(headers, h, m, tir, tirEnv)
+            drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+            match lowered {
+              case Some(f) -> concreteFuncs.add(f)
+              case None -> noteNoTirLowering(tir, h.decl.name, m.name)
+            }
+          }
+        }
+        items.add(
+          LPInterface(iface = LInterface(className = h.cls, abstractMethods = abstractMethods, concreteFuncs = concreteFuncs))
+        )
+      }
+      case _ -> ()
+    }
   }
 }
 
@@ -2359,33 +2446,6 @@ func placeholderSigTypes(argc: in Int): JvmSigTypes {
   JvmSigTypes(params = ps, ret = JVoid)
 }
 
-/// How many members of `members` before `upto` have the name and parameter count of the one at `upto`.
-func sameShapeBefore(names: in List[String], argcs: in List[Int], upto: in Int): Int {
-  var n = 0
-  var i = 0
-  while i < upto {
-    if names[i] == names[upto] and argcs[i] == argcs[upto] {
-      n = n + 1
-    }
-    i = i + 1
-  }
-  n
-}
-
-// `outer` with the type parameters `own` declares appended: the names an
-// interface method's signature erases to `Object` (a method-level `[U]` as
-// well as the interface's own, #7791).
-func withOwnGenericNames(outer: in List[String], own: in Option[GenericParams]): List[String] {
-  val acc: List[String] = newList()
-  for n in outer {
-    acc.add(n)
-  }
-  for n in genericParamNames(own) {
-    acc.add(n)
-  }
-  acc
-}
-
 func dottedPathOfSegments(segments: in List[String]): String {
   var out2 = ""
   var i = 0
@@ -2405,16 +2465,6 @@ func dottedPathOfSegments(segments: in List[String]): String {
 // the synthesised `from`/`tryFrom` factories (`Jvm.Lowering.lowerDistinctType`)
 // can emit a real bounds check, and so `Jvm.Codegen.lowerMethodCall` can
 // recognise a `TypeName.from(x)` / `TypeName.tryFrom(x)` call site.
-record JvmRangeBoundVal {
-  ok: Bool
-  isFloat: Bool
-  l: Long
-  d: Double
-}
-
-// The folded bounds of a range-refined config field (#7229) — mirrors
-// `Msil.Codegen.configFieldRange`, including the range text in the G0004
-// message.
 record JvmConfigFieldRange {
   hasMin: Bool
   hasMax: Bool
@@ -2426,25 +2476,34 @@ record JvmConfigFieldRange {
   desc: String
 }
 
-func jvmRangeBoundText(b: in JvmRangeBoundVal): String {
-  if b.isFloat {
-    b.d.toString()
-  } else {
-    b.l.toString()
-  }
-}
-
 // The base type's name for a config field's G0003 message: `Int` for both
 // `Int` and `Int range 1 ..= 5`.
-func configFieldTypeLabelJvm(te: in TypeExpr): String {
-  match te.kind {
-    case TRef(path) -> if path.segments.count > 0 { path.segments[path.segments.count - 1] } else { "value" }
-    case TRefined(path, _) -> if path.segments.count > 0 { path.segments[path.segments.count - 1] } else { "value" }
+func configFieldTypeLabelJvm(ty: in Ty): String {
+  match ty {
+    case TRefined(u, _, _, _, _, _) -> configFieldTypeLabelJvm(u)
+    case TPrim(k) -> match k {
+      case TPBool -> "Bool"
+      case TPInt -> "Int"
+      case TPLong -> "Long"
+      case TPFloat -> "Float"
+      case TPDouble -> "Double"
+      case TPString -> "String"
+      case _ -> "value"
+    }
     case _ -> "value"
   }
 }
 
-func configFieldRangeJvm(te: in TypeExpr): JvmConfigFieldRange {
+// The text of a floating bound: a `Float` field's bounds were rounded to `Float`, and are written as the `Float` they are.
+func jvmFloatBoundText(under: in Ty, bound: in Double): String {
+  match under {
+    case TPrim(TPFloat) -> bound.toFloat().toString()
+    case _ -> bound.toString()
+  }
+}
+
+// The bounds of a range config field, with the text the "outside its range" message shows them as.
+func configFieldRangeJvm(ty: in Ty): JvmConfigFieldRange {
   val none = JvmConfigFieldRange(
     hasMin = false,
     hasMax = false,
@@ -2455,76 +2514,40 @@ func configFieldRangeJvm(te: in TypeExpr): JvmConfigFieldRange {
     maxF = 0.0,
     desc = ""
   )
-  match te.kind {
-    case TRefined(_, rb) -> {
-      val zero = JvmRangeBoundVal(ok = true, isFloat = false, l = 0i64, d = 0.0)
-      val (lo, hi, hasMin, hasMax, excl) = match rb {
-        case RBClosed(loE, hiE) -> (
-          foldRangeBoundJvm(loE),
-          foldRangeBoundJvm(hiE),
-          true,
-          true,
-          false
-        )
-        case RBHalfOpen(loE, hiE, _) -> (
-          foldRangeBoundJvm(loE),
-          foldRangeBoundJvm(hiE),
-          true,
-          true,
-          true
-        )
-        case RBLowerOpen(hiE) -> (zero, foldRangeBoundJvm(hiE), false, true, false)
-        case RBUpperOpen(loE) -> (foldRangeBoundJvm(loE), zero, true, false, false)
+  match ty {
+    case TRefined(under, lo, hi, hiInclusive, loF, hiF) -> {
+      val hasMin = isSome(lo) or isSome(loF)
+      val hasMax = isSome(hi) or isSome(hiF)
+      val excl = hasMax and not hiInclusive
+      val loText = match lo {
+        case Some(v) -> v.toString()
+        case None -> match loF { case Some(d) -> jvmFloatBoundText(under, d); case None -> "" }
       }
-      if not lo.ok or not hi.ok {
-        panic("Jvm.Codegen ICE: config range bound is not a literal — the type checker (G0009) should have rejected this")
+      val hiText = match hi {
+        case Some(v) -> v.toString()
+        case None -> match hiF { case Some(d) -> jvmFloatBoundText(under, d); case None -> "" }
       }
       val desc = if hasMin and hasMax {
-        "[" + jvmRangeBoundText(lo) + ", " + jvmRangeBoundText(hi) + (if excl { ")" } else { "]" })
+        "[" + loText + ", " + hiText + (if excl { ")" } else { "]" })
       } else if hasMin {
-        "(at least " + jvmRangeBoundText(lo) + ")"
+        "(at least " + loText + ")"
       } else {
-        "(at most " + jvmRangeBoundText(hi) + ")"
+        "(at most " + hiText + ")"
       }
+      val minI = match lo { case Some(v) -> v; case None -> 0i64 }
+      val maxI = match hi { case Some(v) -> v; case None -> 0i64 }
       JvmConfigFieldRange(
         hasMin = hasMin,
         hasMax = hasMax,
         upperExclusive = excl,
-        minI = lo.l,
-        maxI = hi.l,
-        minF = if lo.isFloat { lo.d } else { lo.l.toDouble() },
-        maxF = if hi.isFloat { hi.d } else { hi.l.toDouble() },
+        minI = minI,
+        maxI = maxI,
+        minF = match loF { case Some(d) -> d; case None -> minI.toDouble() },
+        maxF = match hiF { case Some(d) -> d; case None -> maxI.toDouble() },
         desc = desc
       )
     }
     case _ -> none
-  }
-}
-
-func foldRangeBoundJvm(e: in Expr): JvmRangeBoundVal {
-  val failVal = JvmRangeBoundVal(ok = false, isFloat = false, l = 0i64, d = 0.0)
-  match e.kind {
-    case ELiteral(lit) -> {
-      match lit {
-        case LInt(v, _, _) -> JvmRangeBoundVal(ok = true, isFloat = false, l = v, d = 0.0)
-        case LFloat(v, _, _) -> JvmRangeBoundVal(ok = true, isFloat = true, l = 0i64, d = v)
-        case _ -> failVal
-      }
-    }
-    case EPrefix(op, operand) -> {
-      match op {
-        case PreNeg -> {
-          val inner = foldRangeBoundJvm(operand)
-          if inner.ok {
-            JvmRangeBoundVal(ok = true, isFloat = inner.isFloat, l = 0i64 - inner.l, d = 0.0 - inner.d)
-          } else {
-            failVal
-          }
-        }
-        case _ -> failVal
-      }
-    }
-    case _ -> failVal
   }
 }
 
@@ -2631,23 +2654,21 @@ func enumClasses(headers: in JvmHeaders): Map[String, Bool] {
 // a qualified read (`Settings.port`) resolves to `getstatic <owner>/<BlockName>.<field>` (`FuncCtx.configFieldTypes`).
 // `Lyric.WireExpand` has already made every template instantiation and wire-embedded instance a top-level `IConfig`
 // item (docs/58 §12).
-pub func collectFileConfigFieldTypes(
-  file: in SourceFile,
+pub func collectTirConfigFieldTypes(
+  tir: in List[TirLower.TirUnitInput],
   owner: in String,
   headers: in JvmHeaders,
   into: in Map[String, JvmType],
 ): Unit {
-  for item in file.items {
-    match item.kind {
-      case IConfig(decl) -> {
-        for f in decl.fields {
-          val key = decl.name + "/" + f.name
-          if not into.containsKey(key) {
-            into.add(key, jvmConfigFieldSigTy(headers, owner, decl.name, f.name))
-          }
-        }
+  if tir.count == 0 {
+    return
+  }
+  for decl in tir[0].pkg.configs {
+    for f in decl.fields {
+      val key = decl.name + "/" + f.name
+      if not into.containsKey(key) {
+        into.add(key, jvmConfigFieldSigTy(headers, owner, decl.name, f.name))
       }
-      case _ -> ()
     }
   }
 }
@@ -2662,75 +2683,59 @@ func deriveConfigEnvVarNameJvm(pkgName: in String, blockName: in String, fieldNa
   Meta.configEnvVarName(pkgName.replace("/", "."), blockName, fieldName)
 }
 
-// Lower a config field's literal default expression into `insns`, pushing the
-// value in `fieldTy`'s representation (no field store — the caller assembles
-// the surrounding `putstatic`).  Mirrors `Msil.Codegen.emitConfigDefaultLiteralMsil`.
-// Returns false for any non-literal shape; the type checker's G0010 guard
+// Lower a config field's literal default into `insns`, pushing the value in
+// `fieldTy`'s representation (no field store — the caller assembles the
+// surrounding `putstatic`).  Mirrors `Msil.Codegen.emitConfigDefaultLiteralMsil`.
+// Returns false for a literal of another type; the type checker's G0010 guard
 // rejects those before codegen, so a false return here is an ICE, not a
 // diagnosable input.
-func emitConfigDefaultLiteralJvm(fieldTy: in JvmType, lit: in Literal, neg: in Bool, insns: in List[LInsn]): Bool {
+func emitConfigDefaultLiteralJvm(fieldTy: in JvmType, lit: in TLit, insns: in List[LInsn]): Bool {
   match lit {
-    case LInt(v0, _, _) -> {
-      val v = if neg { 0i64 - v0 } else { v0 }
-      match fieldTy {
-        case JInt -> {
-          insns.add(LIconst(v = v.toInt()))
-          true
-        }
-        case JLong -> {
-          insns.add(LLconst(v = v))
-          true
-        }
-        case JFloat -> {
-          insns.add(LFconst(v = v.toDouble()))
-          true
-        }
-        case JDouble -> {
-          insns.add(LDconst(v = v.toDouble()))
-          true
-        }
-        case _ -> false
+    case TLInt(v) -> match fieldTy {
+      case JInt -> {
+        insns.add(LIconst(v = v.toInt()))
+        true
       }
+      case JLong -> {
+        insns.add(LLconst(v = v))
+        true
+      }
+      case JFloat -> {
+        insns.add(LFconst(v = v.toDouble()))
+        true
+      }
+      case JDouble -> {
+        insns.add(LDconst(v = v.toDouble()))
+        true
+      }
+      case _ -> false
     }
-    case LFloat(f0, _, _) -> {
-      val fv = if neg { 0.0 - f0 } else { f0 }
-      match fieldTy {
-        case JFloat -> {
-          insns.add(LFconst(v = fv))
-          true
-        }
-        case JDouble -> {
-          insns.add(LDconst(v = fv))
-          true
-        }
-        case _ -> false
+    case TLFloat(f) -> match fieldTy {
+      case JFloat -> {
+        insns.add(LFconst(v = f))
+        true
       }
+      case JDouble -> {
+        insns.add(LDconst(v = f))
+        true
+      }
+      case _ -> false
     }
-    case LBool(bv) -> {
-      match fieldTy {
-        case JBoolean -> {
-          if neg {
-            false
-          } else {
-            insns.add(LIconst(v = if bv { 1 } else { 0 }))
-            true
-          }
-        }
-        case _ -> false
+    case TLBool(b) -> match fieldTy {
+      case JBoolean -> {
+        insns.add(LIconst(v = if b { 1 } else { 0 }))
+        true
       }
+      case _ -> false
     }
-    case LString(sv) -> {
-      match fieldTy {
-        case JRef(cls) -> {
-          if cls == "java/lang/String" and not neg {
-            insns.add(LPushString(s = sv))
-            true
-          } else {
-            false
-          }
-        }
-        case _ -> false
+    case TLString(text) -> match fieldTy {
+      case JRef(cls) -> if cls == "java/lang/String" {
+        insns.add(LPushString(s = text))
+        true
+      } else {
+        false
       }
+      case _ -> false
     }
     case _ -> false
   }
@@ -5085,7 +5090,7 @@ func implsOfClass(
   }
 }
 
-// The classes of the unions, enums, distinct types and opaque types the package declares, from their typed
+// The classes of the records, unions, enums, distinct types and opaque types the package declares, from their typed
 // declarations (docs/70 phase 4, #8894).  An `impl` whose target is a union is held by the sealed interface: it
 // extends the implemented interface and holds the methods as default methods, which every case class inherits
 // (#9470).  An opaque type with no body (`opaque type X`) has no fields to wrap and no class.
@@ -5095,6 +5100,10 @@ func addTypeDeclClasses(
   implEntries: in List[ImplEntry],
   usedRuntimeHelpers: in List[String],
   items: in List[LPackageItem],
+  unsafeFieldLockNames: in Map[String, Bool],
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
+  closureAcc: in List[LClosure],
 ): Unit {
   for h in headers.all {
     if h.pkg != pkgName {
@@ -5104,6 +5113,22 @@ func addTypeDeclClasses(
     val methods: List[LFunc] = newList()
     implsOfClass(implEntries, h.cls, ifaces, methods)
     match h.decl.kind {
+      case TdRecord(_, _, _) -> items.add(
+        LPRecord(
+          rec = recordClassFromDecl(
+            h,
+            headers,
+            pkgName,
+            ifaces,
+            methods,
+            unsafeFieldLockNames,
+            tir,
+            tirEnv,
+            closureAcc,
+            usedRuntimeHelpers
+          )
+        )
+      )
       case TdUnion -> {
         markKeyEqHelpers(usedRuntimeHelpers)
         val su = lowerUnionDecl(h, headers, pkgName)
@@ -5141,7 +5166,7 @@ pub func codegenPackageWithSigs(
   autoFfi: in AutoFfiCtx,
   // The declarations of every type of the build (see `jvm/codegen/07_headers.l`).
   headers: in JvmHeaders,
-  // #6596: see `lowerRecordDecl`'s matching parameter doc comment.
+  // #6596: see `recordClassFromDecl`'s matching parameter doc comment.
   unsafeFieldLockNames: in Map[String, Bool],
   // docs/70 phase 4b (D930): the package's built TIR, empty unless `--via-tir` asked for it.
   tir: in List[TirLower.TirUnitInput] = newList(),
@@ -5164,7 +5189,7 @@ pub func codegenPackageWithSigs(
   // package resolves to `getstatic <pkgName>/<BlockName>.<fieldName>` — see
   // `FuncCtx.configFieldTypes`.
   val configFieldTypes: Map[String, JvmType] = newMap()
-  collectFileConfigFieldTypes(file, pkgName, headers, configFieldTypes)
+  collectTirConfigFieldTypes(tir, pkgName, headers, configFieldTypes)
   // J3 M-3: collect opaque-type class names so field reads on opaque receivers
   // route through the `$<name>()` accessor methods instead of a direct getfield.
   val opaqueTypes: Map[String, Bool] = newMap()
@@ -5324,7 +5349,17 @@ pub func codegenPackageWithSigs(
     pi = pi + 1
   }
 
-  addTypeDeclClasses(headers, pkgName, implEntries, usedRuntimeHelpers, items)
+  addTypeDeclClasses(
+    headers,
+    pkgName,
+    implEntries,
+    usedRuntimeHelpers,
+    items,
+    unsafeFieldLockNames,
+    tir,
+    tirEnv,
+    closureAcc
+  )
 
   var i = 0
   while i < file.items.count {
@@ -5430,123 +5465,10 @@ pub func codegenPackageWithSigs(
           }
         }
       }
-      case IRecord(decl) -> {
-        // Look up any IImpl entries for this type and inject interfaces + methods.
-        val className = pkgName + "/" + decl.name
-        val ifaces: List[String] = newList()
-        val implFuncs: List[LFunc] = newList()
-        var ei = 0
-        while ei < implEntries.count {
-          if implEntries[ei].targetClass == className {
-            ifaces.add(implEntries[ei].ifaceClass)
-            val ms = implEntries[ei].methods
-            var mi3 = 0
-            while mi3 < ms.count {
-              implFuncs.add(ms[mi3])
-              mi3 = mi3 + 1
-            }
-          }
-          ei = ei + 1
-        }
-        val recHeader = jvmHeaderOfClass(headers, className)
-        val baseRec = lowerRecordDecl(
-          decl,
-          recHeader,
-          headers,
-          pkgName,
-          caseFields,
-          autoFfi,
-          moduleVals,
-          configFieldTypes,
-          opaqueTypes,
-          closureAcc,
-          usedRuntimeHelpers,
-          importsStdString,
-          unsafeFieldLockNames,
-          tir,
-          [tirEnv]
-        )
-        val mergedMethods: List[LFunc] = newList()
-        for fn in baseRec.methods.toArray() {
-          mergedMethods.add(fn)
-        }
-        drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
-        for fn in implFuncs.toArray() {
-          mergedMethods.add(fn)
-        }
-        appendDeriveOverridesJvm(mergedMethods, baseRec.className, baseRec.fields, recHeader.decl, usedRuntimeHelpers)
-        items.add(
-          LPRecord(
-            rec = LRecord(
-              className = baseRec.className,
-              fields = baseRec.fields,
-              methods = mergedMethods,
-              implementsIfaces = ifaces
-            )
-          )
-        )
-      }
-      case IExposedRec(decl) -> {
-        // Same impl-injection logic as `IRecord` (#900): `impl Trait
-        // for ExposedRec { … }` blocks targeting an exposed-record
-        // type must inject `implements` clauses + method bodies into
-        // the emitted ClassFile, otherwise the record carries the
-        // declared interface only in source-level AST and the JVM
-        // verifier rejects dispatch through `Trait`-typed slots.
-        val className = pkgName + "/" + decl.name
-        val ifaces: List[String] = newList()
-        val implFuncs: List[LFunc] = newList()
-        var ei = 0
-        while ei < implEntries.count {
-          if implEntries[ei].targetClass == className {
-            ifaces.add(implEntries[ei].ifaceClass)
-            val ms = implEntries[ei].methods
-            var mi3 = 0
-            while mi3 < ms.count {
-              implFuncs.add(ms[mi3])
-              mi3 = mi3 + 1
-            }
-          }
-          ei = ei + 1
-        }
-        val recHeader = jvmHeaderOfClass(headers, className)
-        val baseRec = lowerRecordDecl(
-          decl,
-          recHeader,
-          headers,
-          pkgName,
-          caseFields,
-          autoFfi,
-          moduleVals,
-          configFieldTypes,
-          opaqueTypes,
-          closureAcc,
-          usedRuntimeHelpers,
-          importsStdString,
-          unsafeFieldLockNames,
-          tir,
-          [tirEnv]
-        )
-        val mergedMethods: List[LFunc] = newList()
-        for fn in baseRec.methods.toArray() {
-          mergedMethods.add(fn)
-        }
-        drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
-        for fn in implFuncs.toArray() {
-          mergedMethods.add(fn)
-        }
-        appendDeriveOverridesJvm(mergedMethods, baseRec.className, baseRec.fields, recHeader.decl, usedRuntimeHelpers)
-        items.add(
-          LPRecord(
-            rec = LRecord(
-              className = baseRec.className,
-              fields = baseRec.fields,
-              methods = mergedMethods,
-              implementsIfaces = ifaces
-            )
-          )
-        )
-      }
+      case IRecord(_) -> {
+      }   // emitted from the typed declaration (`addTypeDeclClasses`)
+      case IExposedRec(_) -> {
+      }   // emitted from the typed declaration (`addTypeDeclClasses`)
       // Unions, enums, distinct and opaque types are emitted from their typed declarations (`addTypeDeclClasses`).
       case IUnion(_) -> {
       }
@@ -5628,103 +5550,12 @@ pub func codegenPackageWithSigs(
         )
         drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
       }
-      case IInterface(decl) -> {
-        // Emit a JVM interface ClassFile: one abstract method per IMSig member.
-        val ifClassName = pkgName + "/" + decl.name
-        val abstractMethods: List[MethodInfo] = newList()
-        val concreteFuncs: List[LFunc] = newList()
-        val emptyAttrs: List[Attribute] = newList()
-        val names: List[String] = newList()
-        val argcs: List[Int] = newList()
-        var imi = 0
-        while imi < decl.members.count {
-          match decl.members[imi] {
-            case IMSig(sig) -> {
-              names.add(sig.name)
-              argcs.add(stripLeadingSelfParam(sig.params).count)
-              // The declared signature, so the abstract method and its call sites agree (#5534, #5607).
-              val types = memberSigTypes(
-                Some(value = headers),
-                pkgName,
-                ifClassName,
-                sig.name,
-                None,
-                sig.params,
-                sameShapeBefore(names, argcs, names.count - 1)
-              )
-              val desc = buildDescriptor(types.params, types.ret)
-              abstractMethods.add(makeMethodInfo(ACC_PUBLIC + ACC_ABSTRACT, sig.name, desc, emptyAttrs))
-            }
-            case IMFunc(fn) -> {
-              names.add(fn.name)
-              argcs.add(stripLeadingSelfParam(fn.params).count)
-              // #3604: an interface default method (a body-bearing `IMFunc`,
-              // as opposed to the abstract `IMSig` case above) must be emitted
-              // as a true non-static instance method (slot 0 = `this`, flags
-              // 0x0001) via `lowerImplMethod` — exactly as an `impl` method is
-              // — because `registerIfaceSig` registers it under
-              // `<ifClass>#<method>` with `isIface = true`, so every call site
-              // dispatches via `invokeinterface` (#3687).  `invokeinterface`
-              // requires the target to be a non-static instance method;
-              // `lowerFuncDecl` (the static/free-function codegen path, flags
-              // 0x0009, `setupStaticParamSlotsAndHolders` with slot 0 = the
-              // first parameter) produced a static method here, so any call
-              // through the interface-typed dispatch path threw
-              // `IncompatibleClassChangeError` at class load — most visibly
-              // for `out`/`inout` params (`setupInstanceParamSlotsAndHolders`
-              // vs `setupStaticParamSlotsAndHolders` differ in slot 0
-              // semantics), but the static/instance mismatch itself is
-              // unconditional. `lowerImplMethod` also strips a leading
-              // explicit `self: in Self` receiver — the same
-              // `stripLeadingSelfParam` discipline `registerIfaceSig` already
-              // applies (#5607) — so the emitted descriptor stays in lockstep
-              // with the registered call-site descriptor.
-              val tirDefault = tirFirstInterfaceDefault(tir, tirEnv, headers, pkgName, decl.name, fn)
-              drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
-              match tirDefault {
-                case Some(f) -> concreteFuncs.add(f)
-                case None -> noteNoTirLowering(tir, decl.name, fn.name)
-              }
-            }
-            case IMAssoc(_) -> {
-            }
-          }
-          imi = imi + 1
-        }
-        items.add(
-          LPInterface(
-            iface = LInterface(className = ifClassName, abstractMethods = abstractMethods, concreteFuncs = concreteFuncs)
-          )
-        )
-      }
+      case IInterface(_) -> {
+      }   // emitted from the typed declarations after this loop
       case IImpl(_) -> {
       }   // handled by pre-pass above
-      case IWire(decl) -> {
-        // J3 M-3: emit a final DI factory class via the existing
-        // `Jvm.Lowering.lowerWire` (driven from `LPWire`): one private static
-        // field per binding, a private ctor, a `bootstrap()V` that initialises
-        // the bindings in declaration order, and a public static accessor per
-        // exposed binding.
-        items.add(
-          LPWire(
-            w = buildWire(
-              decl,
-              pkgName,
-              caseFields,
-              autoFfi,
-              moduleVals,
-              configFieldTypes,
-              opaqueTypes,
-              closureAcc,
-              usedRuntimeHelpers,
-              importsStdString,
-              tir,
-              tirEnv,
-              headers
-            )
-          )
-        )
-      }
+      case IWire(_) -> {
+      }   // emitted from the typed declarations after this loop
       case IScopeKind(_) -> {
       }
       case IExtern(_) -> {
@@ -5746,106 +5577,28 @@ pub func codegenPackageWithSigs(
       }
       case IFixture(_) -> {
       }
-      case IConfig(decl) -> {
-        // #3228: `config { … }` block (D046 / docs/25-config-blocks.md) — JVM
-        // parity with the MSIL `.cctor` static-field path
-        // (`Msil.Codegen`/`Msil.Lowering.lowerMConfig`).  Emits a static-field
-        // holder class (`ACC_PUBLIC + ACC_SUPER`; the MSIL side additionally
-        // marks its twin `sealed`, immaterial here since the class is never
-        // instantiated or subclassed — access is purely via `getstatic`)
-        // named `<pkgName>/<BlockName>` with one `public static final` field
-        // per config field, populated by a synthesised `<clinit>` that reads
-        // each field's env var and falls back to the declared default (or
-        // aborts with exit code 78 for a required field).  Empty blocks emit
-        // nothing, matching `Msil.Codegen`'s guard.  Field types are the
-        // same map `collectFileConfigFieldTypes` seeded into
-        // `configFieldTypes` above, so a qualified read anywhere in the
-        // package sees the exact same JVM type as the field this emits.
-        if decl.fields.count > 0 {
-          val cfgFields: List[LConfigField] = newList()
-          var cfi = 0
-          while cfi < decl.fields.count {
-            val cf = decl.fields[cfi]
-            val fTy = jvmConfigFieldSigTy(headers, pkgName, decl.name, cf.name)
-            val envVarName = deriveConfigEnvVarNameJvm(pkgName, decl.name, cf.name)
-            val hasDefault = match cf.default { case Some(_) -> true; case None -> false }
-            val defaultInsnsList: List[LInsn] = newList()
-            if hasDefault {
-              match cf.default {
-                case Some(defExpr) -> {
-                  val lowered = match defExpr.kind {
-                    case ELiteral(lit) -> emitConfigDefaultLiteralJvm(fTy, lit, false, defaultInsnsList)
-                    case EPrefix(op, inner) -> match op {
-                      case PreNeg -> match inner.kind {
-                        case ELiteral(lit2) -> emitConfigDefaultLiteralJvm(
-                          fTy,
-                          lit2,
-                          true,
-                          defaultInsnsList
-                        )
-                        case _ -> false
-                      }
-                      case _ -> false
-                    }
-                    case _ -> false
-                  }
-                  if not lowered {
-                    // A silent fall-through here leaves the field at its
-                    // zero-initialised value regardless of the declared
-                    // default; the front-end's G0010 guard rejects these
-                    // shapes before codegen (mirrors the MSIL ICE panic).
-                    panic(
-                      "Jvm.Codegen ICE: config default for '" + decl.name + "." + cf.name +
-                        "' is not a literal of the declared type — the type checker (G0010) should have rejected this"
-                    )
-                  }
-                }
-                case None -> ()
-              }
-            }
-            val requiredMsg = if hasDefault {
-              ""
-            } else {
-              "error: required config field " + decl.name + "." + cf.name + " (env var " + envVarName + ") is not set"
-            }
-            val parseMsg = "error: config field " + decl.name + "." + cf.name + " (env var " + envVarName + ") is not a valid " +
-              configFieldTypeLabelJvm(cf.ty) +
-              " (G0003)"
-            val cr = configFieldRangeJvm(cf.ty)
-            cfgFields.add(
-              LConfigField(
-                name = cf.name,
-                fieldType = fTy,
-                envVarName = envVarName,
-                hasDefault = hasDefault,
-                defaultInsns = defaultInsnsList,
-                requiredErrMsg = requiredMsg,
-                parseErrMsg = parseMsg,
-                hasMin = cr.hasMin,
-                hasMax = cr.hasMax,
-                upperExclusive = cr.upperExclusive,
-                minI = cr.minI,
-                maxI = cr.maxI,
-                minF = cr.minF,
-                maxF = cr.maxF,
-                rangeErrMsg = if cr.hasMin or cr.hasMax {
-                  "error: config field " + decl.name + "." + cf.name + " (env var " + envVarName + ") is outside its range " + cr.desc
-                } else {
-                  ""
-                }
-              )
-            )
-            cfi = cfi + 1
-          }
-          items.add(LPConfig(ns = pkgName, blockName = decl.name, fields = cfgFields))
-        }
-      }
+      case IConfig(_) -> {
+      }   // emitted from the typed declarations after this loop
       case IAspect(_) -> {
       }
       case IError -> {
       }
     }
     i = i + 1
+  }
+
+  noteMissingDecls(tir, headers, pkgName, file)
+  addInterfaceClasses(headers, pkgName, tir, tirEnv, closureAcc, usedRuntimeHelpers, items)
+  if tir.count > 0 {
+    for w in tir[0].pkg.wires {
+      items.add(LPWire(w = buildWire(w, pkgName, tir[0], tirEnv, headers)))
+      drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+    }
+    for c in tir[0].pkg.configs {
+      for it in buildConfig(c, pkgName, headers) {
+        items.add(it)
+      }
+    }
   }
 
   // If there's a `main(): T` function, add a JVM-main wrapper that accepts
