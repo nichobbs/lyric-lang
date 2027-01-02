@@ -1894,37 +1894,6 @@ pub record GenericCallTypeArgsSite {
 /// The key of a record-copy call site: its span's start and end offsets.
 pub func recordCopySiteKey(sp: in Span): String = spanKey(sp)
 
-/// The `SymbolTable.memberRecvClasses` key of a method call whose receiver,
-/// at `sp`, is the stdlib `List` (#8668): its own prefix keeps it apart from
-/// the receiver-class entry of the same span.
-pub func stdListRecvSiteKey(sp: in Span): String = "stdlist|" + spanKey(sp)
-
-/// The `SymbolTable.memberRecvClasses` key of a call through a generic interface
-/// whose result type the instantiation fixes (`Holder[Int].get()`, #9459): the
-/// value is the result's primitive name (`Int`, `String`, ...).  The JVM erases
-/// the interface method's result to `Object`; codegen narrows it to this type
-/// right after the call, so an operator over the result sees the concrete type.
-pub func ifaceResultSiteKey(sp: in Span): String = "ifaceres|" + spanKey(sp)
-
-/// The key of a call site in `SymbolTable.calleeSites`: the span of its callee
-/// with any parentheses or explicit type arguments removed (`o.m`, or `m` for a
-/// bare call to a sibling method), and the method's name.
-pub func methodCallSiteKey(callee: in Expr): String {
-  match callee.kind {
-    case EParen(inner) -> methodCallSiteKey(inner)
-    case ETypeApp(inner, _) -> methodCallSiteKey(inner)
-    case EMember(_, name) -> recordCopySiteKey(callee.span) + ":" + name
-    case EPath(path) -> methodCallPathKey(path)
-    case _ -> recordCopySiteKey(callee.span)
-  }
-}
-
-/// `methodCallSiteKey` of a bare call to a sibling method, from its path.
-pub func methodCallPathKey(path: in ModulePath): String {
-  val last = if path.segments.count == 0 { "" } else { path.segments[path.segments.count - 1] }
-  recordCopySiteKey(path.span) + ":" + last
-}
-
 /// The number of parameters in a rendered DefPath `Pkg::name(P1,P2)` (or its
 /// tail `name(P1,P2)`), counted at the top nesting level: `Map[String,Int]`,
 /// `(A,B)` and `(Int)->Int` are one parameter each.  -1 when there is no

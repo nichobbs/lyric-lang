@@ -80,7 +80,7 @@ func dottedPath(path: in ModulePath): String {
 // §1. Reachability walk (function granularity).
 // ─────────────────────────────────────────────────────────────────────────────
 // Collect the `callKeyOf` key of every call site in an expression tree.
-func collectCallKeys(e: in Expr, acc: in List[String], rc: in Map[String, String]): Unit {
+func collectCallKeys(e: in Expr, acc: in List[String], rc: in Map[Int, String]): Unit {
   match e.kind {
     case EInterpolated(segs) -> {
       var i = 0
@@ -183,7 +183,7 @@ func collectCallKeys(e: in Expr, acc: in List[String], rc: in Map[String, String
           // also says the callee is a method, whatever the receiver's shape:
           // `client.retry.decide(n)` flattens to a dotted path like a
           // package-qualified call, and was traced as one only (#9136).
-          val recvCls = mapGet(rc, recordCopySiteKey(recv.span))
+          val recvCls = mapGet(rc, recv.nodeId)
           if key.length == 0 or isSome(recvCls) or isLocalLikeReceiver(recv) {
             val cls = match recvCls { case Some(c) -> "@" + c; case None -> "" }
             acc.add(memberName + "/" + (args.count + 1).toString() + cls)
@@ -256,7 +256,7 @@ func isLocalLikeReceiver(recv: in Expr): Bool {
   }
 }
 
-func collectExprListKeys(exprs: in List[Expr], acc: in List[String], rc: in Map[String, String]): Unit {
+func collectExprListKeys(exprs: in List[Expr], acc: in List[String], rc: in Map[Int, String]): Unit {
   var i = 0
   while i < exprs.count {
     collectCallKeys(exprs[i], acc, rc)
@@ -264,14 +264,14 @@ func collectExprListKeys(exprs: in List[Expr], acc: in List[String], rc: in Map[
   }
 }
 
-func collectEobKeys(eob: in ExprOrBlock, acc: in List[String], rc: in Map[String, String]): Unit {
+func collectEobKeys(eob: in ExprOrBlock, acc: in List[String], rc: in Map[Int, String]): Unit {
   match eob {
     case EOBExpr(ex) -> collectCallKeys(ex, acc, rc)
     case EOBBlock(b) -> collectBlockKeys(b, acc, rc)
   }
 }
 
-func collectStmtKeys(s: in Statement, acc: in List[String], rc: in Map[String, String]): Unit {
+func collectStmtKeys(s: in Statement, acc: in List[String], rc: in Map[Int, String]): Unit {
   match s.kind {
     case SLocal(binding) -> {
       match binding {
@@ -334,7 +334,7 @@ func collectStmtKeys(s: in Statement, acc: in List[String], rc: in Map[String, S
   }
 }
 
-func collectBlockKeys(b: in Block, acc: in List[String], rc: in Map[String, String]): Unit {
+func collectBlockKeys(b: in Block, acc: in List[String], rc: in Map[Int, String]): Unit {
   var i = 0
   while i < b.statements.count {
     collectStmtKeys(b.statements[i], acc, rc)
@@ -342,7 +342,7 @@ func collectBlockKeys(b: in Block, acc: in List[String], rc: in Map[String, Stri
   }
 }
 
-func collectFnBodyKeys(decl: in FunctionDecl, acc: in List[String], rc: in Map[String, String]): Unit {
+func collectFnBodyKeys(decl: in FunctionDecl, acc: in List[String], rc: in Map[Int, String]): Unit {
   // A default argument is evaluated at each call that omits it, so what it
   // calls is reachable whenever the function is.
   for p in decl.params {
@@ -1589,8 +1589,7 @@ pub func compileToNativeWithFeatures(
   // front of that, reporting the `?` shape at its own position, and means
   // F0045 accepts and rejects the same programs on every target.
   val optsCheckedOut: List[SourceFile] = newList()
-  val optsRecvOut: Map[String, String] = newMap()
-  val optsCallees: Map[String, String] = newMap()
+  val optsRecvOut: Map[Int, String] = newMap()
   val optsRangeSubjects: Map[String, String] = newMap()
   val optsTirOut: List[TirBuild.PackageBuild] = newList()
   val tirInterner: List[DefPathInterner] = newList()
@@ -1607,7 +1606,7 @@ pub func compileToNativeWithFeatures(
     contractsEnabled,
     false,
     newList(),
-    optsCallees,
+    newMap(),
     true,
     optsTirOut,
     sharedInterner = tirInterner,
@@ -2291,7 +2290,7 @@ func compileNativeProject(
   val ownRangeSubjects: Map[String, Map[String, String]] = newMap()
   val stdBuilds: List[TirBuild.PackageBuild] = newList()
   // Each own file's `memberRecvClassesOut` (#8413), parallel to `ownFiles`.
-  val ownRecvClasses: List[Map[String, String]] = newList()
+  val ownRecvClasses: List[Map[Int, String]] = newList()
   val noDeriveImports: List[Item] = newList()
   val importedDecls = flattenImportedItems(importedPkgs)
   val importedInterfaceDecls = pipeInterfaceDecls(importedDecls)
@@ -2324,8 +2323,8 @@ func compileNativeProject(
     // do).  Previously always `pkgLabel = ""` with no line translation.
     // #7198: see the other `MiddleEndOptions` construction site in this file.
     val optsCheckedOut: List[SourceFile] = newList()
-    val optsRecvOut: Map[String, String] = newMap()
-    val optsCallees: Map[String, String] = newMap()
+    val optsRecvOut: Map[Int, String] = newMap()
+    val optsCallees: Map[Int, String] = newMap()
     val optsRangeSubjects: Map[String, String] = newMap()
     val optsGenericItems: List[Item] = newList()
     val optsForeignRecords: List[ForeignValueRecord] = newList()
@@ -3307,14 +3306,14 @@ func nativeMiddleEndOptions(
   pkgLabel: in String,
   files: in List[String],
   checkedOut: in List[SourceFile],
-  recvClassesOut: in Map[String, String],
+  recvClassesOut: in Map[Int, String],
   genericItemsOut: in List[Item],
   foreignRecordsOut: in List[ForeignValueRecord],
   ioForbiddenReason: in String,
   contractsEnabled: in Bool,
   buildInterface: in Bool = false,
   ifaceOut: in List[IfaceBuild.IfaceOutcome] = newList(),
-  calleesOut: in Map[String, String] = newMap(),
+  calleesOut: in Map[Int, String] = newMap(),
   wantTir: in Bool = false,
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
@@ -3343,7 +3342,7 @@ func nativeMiddleEndOptions(
     contractsEnabled = contractsEnabled,
     checkedSourceOut = checkedOut,
     memberRecvClassesOut = recvClassesOut,
-    calleeSitesOut = calleesOut,
+    calleeNodesOut = calleesOut,
     rangeSubjectsOut = rangeSubjectsOut,
     genericItemsOut = genericItemsOut,
     foreignValueRecordsOut = foreignRecordsOut,
@@ -6049,8 +6048,8 @@ record PruneIndex {
   /// The dependency packages (the ones this index prunes).
   depPkgs: Map[String, Bool]
   /// Function id to the checker's receiver classes of its file
-  /// (`SymbolTable.memberRecvClasses`), keyed by receiver span (#8413).
-  recvOfId: Map[String, Map[String, String]]
+  /// (`SymbolTable.memberRecvClasses`), keyed by receiver node (#8413).
+  recvOfId: Map[String, Map[Int, String]]
   /// Bare names of the nominal types (records, unions, enums, opaque,
   /// distinct, protected) the bundle declares, plus the built-in value types.
   nominal: Map[String, Bool]
@@ -6085,8 +6084,8 @@ func emptyPruneIndex(): PruneIndex {
   )
 }
 
-func noRecvClasses(): Map[String, String] {
-  val m: Map[String, String] = newMap()
+func noRecvClasses(): Map[Int, String] {
+  val m: Map[Int, String] = newMap()
   m
 }
 
@@ -6531,7 +6530,7 @@ func seedMethodList(
 /// Record the receiver classes the checker produced for `f` against each of its
 /// functions' ids, so the reachability walk narrows UFCS calls by receiver
 /// type (#8413).
-func indexFileRecvClasses(f: in SourceFile, recv: in Map[String, String], prune: in PruneIndex): Unit {
+func indexFileRecvClasses(f: in SourceFile, recv: in Map[Int, String], prune: in PruneIndex): Unit {
   val pkg = dottedPath(f.packageDecl.path)
   for it in f.items {
     match it.kind {

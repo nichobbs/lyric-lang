@@ -193,18 +193,11 @@ pub record MiddleEndOptions {
   /// not lower.  Pass an empty list; the pipeline appends one file per
   /// `pipeCheckAndMono` call.
   checkedSourceOut: List[SourceFile]
-  /// Receives the type checker's `memberRecvClasses` for the file
-  /// (receiver span key -> `Pkg.Name`): the JVM backend narrows a generic
-  /// receiver it sees as `Object` with it (#7378).  Backends that keep
-  /// generic types pass a map and ignore it.
-  memberRecvClassesOut: Map[String, String]
-  /// Receives the type checker's `calleeSites` for the file (D336): the
-  /// function each bare or package-qualified call resolved to, as a rendered
-  /// DefPath, keyed by `Lyric.Parser.methodCallSiteKey` of its callee.  A backend
-  /// binds the call to it rather than searching the bundle by name.  Empty
-  /// for a call the checker did not resolve to a declaration, which keeps the
-  /// backend's own lookup.
-  calleeSitesOut: Map[String, String] = newMap()
+  /// Receives the type checker's `memberRecvClasses` for the file, keyed by receiver node (#8413).
+  memberRecvClassesOut: Map[Int, String]
+  /// Receives the function each call of the file resolved to, as the rendered DefPath, keyed by the call's
+  /// node (D336, D1731).  Native qualifies the bare calls of parameter defaults with it.
+  calleeNodesOut: Map[Int, String] = newMap()
   /// Receives, for every value the checker found flowing into an inline range type at a position the
   /// elaborator's own checks do not cover (`SymbolTable.rangeCheckSites`, #8031), the text a failed check names
   /// (`Slot field i`), keyed by `recordCopySiteKey` of the value's span; a compound assignment's entry
@@ -4368,7 +4361,7 @@ pub func pipeCheckFront(
   // package cannot infer `mapKeys`'s type arguments from a restored
   // package's field chain and instantiates it over `Object` (#7441, fixed
   // in the compiler itself; the seed predates the fix).
-  val recvClasses: Map[String, String] = tcRes.symbols.memberRecvClasses
+  val recvClasses: Map[Int, String] = tcRes.symbols.memberRecvClasses
   for rk in mapKeys(recvClasses) {
     match mapGet(recvClasses, rk) {
       case Some(cls) -> {
@@ -4391,9 +4384,15 @@ pub func pipeCheckFront(
       case None -> ()
     }
   }
-  for ck in mapKeys(tcRes.symbols.calleeSites) {
-    match mapGet(tcRes.symbols.calleeSites, ck) {
-      case Some(dp) -> if not opts.calleeSitesOut.containsKey(ck) { opts.calleeSitesOut.add(ck, dp) }
+  for node in mapKeys(tcRes.symbols.calleeByNode) {
+    match mapGet(tcRes.symbols.calleeByNode, node) {
+      case Some(id) -> match defPathKeyOf(tcRes.symbols.interner, id) {
+        // A function's key spells its parameters; a constructed type's does not.
+        case Some(dp) -> if dp.contains("(") and not opts.calleeNodesOut.containsKey(node) {
+          opts.calleeNodesOut.add(node, dp)
+        }
+        case None -> ()
+      }
       case None -> ()
     }
   }
@@ -5969,19 +5968,19 @@ func lowerShowSpec(
 /// lowers a default in the calling package (native) then binds it to the
 /// declaring package's function, whatever the caller declares or imports
 /// under that name (docs/70 phase 2d, #8850).
-pub func qualifyDefaultCallees(file: in SourceFile, sites: in Map[String, String]): SourceFile {
+pub func qualifyDefaultCallees(file: in SourceFile, sites: in Map[Int, String]): SourceFile {
   if sites.count == 0 {
     return file
   }
   qualifyItemParamDefaults(file, calleeQualifier(sites))
 }
 
-func calleeQualifier(sites: in Map[String, String]): (Expr) -> Expr {
+func calleeQualifier(sites: in Map[Int, String]): (Expr) -> Expr {
   { x: Expr ->
     match x.kind {
       case ECall(fn, args) -> match fn.kind {
         case EPath(p) -> if p.segments.count == 1 {
-          match mapGet(sites, recordCopySiteKey(p.span)) {
+          match mapGet(sites, x.nodeId) {
             case Some(dp) -> {
               val segs = qualifiedCalleeSegments(dp, p.segments[0])
               if segs.count > 1 {
@@ -5997,7 +5996,7 @@ func calleeQualifier(sites: in Map[String, String]): (Expr) -> Expr {
         }
         case EMember(recv, member) -> match recv.kind {
           case EPath(rp) -> if rp.segments.count == 1 {
-            match mapGet(sites, methodCallSiteKey(fn)) {
+            match mapGet(sites, x.nodeId) {
               case Some(dp) -> {
                 val declared = qualifiedCalleeSegments(dp, rp.segments[0] + "." + member)
                 if declared.count > 1 {
