@@ -59,7 +59,8 @@ import Std.Testing
 import Std.Environment as Environment
 import Std.File as File
 import Msil.Bridge
-import Msil.Codegen.{newCodegenCtx, misplacedTokensMsil}
+import Msil.Codegen.{newCodegenCtx, misplacedTokensMsil, planPackageMsil, PlanEntryMsil}
+import Lyric.Parser.{parse}
 import Msil.Tables.{TypeDefRow, MethodDefRow, FieldRow, addTypeDef, addMethodDef, addField}
 import Msil.Heaps.{internString}
 import Lyric.Lexer.{Diagnostic}
@@ -709,4 +710,39 @@ test "misplaced predicted tokens are reported" {
   cctx.wireFieldTokens.add("P.App/other", 0x04000002)
   val bad = misplacedTokensMsil(cctx)
   assertEqualInt(bad.count, 4, "each wrong row is reported")
+}
+
+func planPositions(positions: in List[Int]): String {
+  var s = ""
+  for p in positions {
+    s = s + toString(p) + ";"
+  }
+  s
+}
+
+// `planPackageMsil` (#8894): which items add table rows, whose they are, and which member positions take one.
+test "the package plan lists the rows' items and member positions" {
+  val src = "package PlanApp\n" + "\n" + "func f(): Int = 1\n" + "record R {\n" + "  a: Int\n" +
+    "  func g(): Int = self.a\n" +
+    "  b: Int\n" +
+    "}\n" +
+    "interface I {\n" +
+    "  type T\n" +
+    "  func m(): Int\n" +
+    "}\n" +
+    "impl I for R {\n" +
+    "  func m(): Int = 2\n" +
+    "}\n" +
+    "val v: Int = 3\n" +
+    "type Alias = Int\n"
+  val plan = planPackageMsil(parse(src).file, "PlanApp")
+  assertEqualInt(plan.count, 4, "the function, the record, the interface and the value")
+  val shape = { e: PlanEntryMsil ->
+    e.owner + " " + (if e.host { "host" } else { "type" }) + " f=" + planPositions(e.fields) + " m=" +
+      planPositions(e.methods)
+  }
+  assertEqualString(shape(plan[0]), "PlanApp host f= m=0;", "function")
+  assertEqualString(shape(plan[1]), "PlanApp.R type f=0;2; m=1;", "record members by kind")
+  assertEqualString(shape(plan[2]), "PlanApp.I type f= m=1;", "an associated type takes no row")
+  assertEqualString(shape(plan[3]), "PlanApp host f=0; m=", "module value")
 }

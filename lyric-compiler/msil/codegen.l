@@ -22803,6 +22803,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
   // user's code, not from deep inside method-body lowering.
   validateExternImplConformanceMsil(cctx, weavedFile, pkgName)
 
+  // The plan's items are the pre-scan's, which the weave above leaves unchanged for an already woven file.
   val plan = match mapGet(cctx.packagePlans, pkgName) {
     case Some(p) -> p
     case None -> panic("codegenMPackage: addPackageTokens has not planned package " + pkgName)
