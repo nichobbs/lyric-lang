@@ -57,10 +57,7 @@ func calleeKeys(cr: in CheckResult): List[String] {
   val acc: List[String] = newList()
   for node in mapKeys(cr.symbols.calleeByNode) {
     match mapGet(cr.symbols.calleeByNode, node) {
-      case Some(id) -> match defPathKeyOf(cr.symbols.interner, id) {
-        case Some(k) -> acc.add(k)
-        case None -> ()
-      }
+      case Some(id) -> match defPathKeyOf(cr.symbols.interner, id) { case Some(k) -> acc.add(k); case None -> () }
       case None -> ()
     }
   }
@@ -193,6 +190,6 @@ test "a method call fills the fewest defaults" {
   val src = "package App\nrecord R {\n  n: Int\n  func m(self: in R, x: in Int, y: in Int = 10, z: in Int = 100): Int { x }\n  func m(self: in R, x: in Int, y: in Int = 1): Int { y }\n}\nfunc g(r: in R): Int { r.m(1) }\n"
   val cr = checkOne(src)
   assertEqualInt(cr.diagnostics.count, 0, codesOf(cr))
-  assertEqualInt(calleesTaking(cr, 3), 0, "r.m(1) binds the method taking a receiver, x and y")
+  assertEqualInt(calleesTaking(cr, 3), 1, "r.m(1) binds the method taking a receiver, x and y")
   assertEqualInt(calleesTaking(cr, 4), 0, "and not the one also taking z")
 }

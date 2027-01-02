@@ -12740,10 +12740,7 @@ func calleeKeys(cr: in CheckResult): List[String] {
   val acc: List[String] = newList()
   for node in mapKeys(cr.symbols.calleeByNode) {
     match mapGet(cr.symbols.calleeByNode, node) {
-      case Some(id) -> match defPathKeyOf(cr.symbols.interner, id) {
-        case Some(k) -> acc.add(k)
-        case None -> ()
-      }
+      case Some(id) -> match defPathKeyOf(cr.symbols.interner, id) { case Some(k) -> acc.add(k); case None -> () }
       case None -> ()
     }
   }
