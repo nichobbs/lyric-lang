@@ -6167,6 +6167,27 @@ func configLiteralFitsType(lit: in Literal, tyName: in String): Bool {
   }
 }
 
+// T0284: the weave names an aspect's `config` block `__aspect_<Name>` and reads it from `LYRIC_ASPECT_*` variables,
+// so a block of the user's own with that prefix would silently read variables it does not name.
+func checkReservedConfigName(diag: in List[Diagnostic], cd: in ConfigDecl, annotations: in List[Annotation]): Unit {
+  if not isAspectConfigBlock(cd.name) {
+    return
+  }
+  for a in annotations {
+    if a.name.segments.count == 1 and a.name.segments[0] == wovenAnnotationName() {
+      return
+    }
+  }
+  diag.add(
+    errorDiagnostic(
+      "T0284",
+      "config block name '" + cd.name + "' starts with '" + aspectConfigPrefix +
+        "', which is reserved for the config of woven aspects",
+      cd.span
+    )
+  )
+}
+
 // Well-formedness check for a `config` block.  v1 enforces:
 //   * Field type is one of Bool / Int / Long / Float / Double / String, or a
 //     range of Int / Long / Float / Double with literal, non-empty bounds
@@ -8541,7 +8562,10 @@ func checkWithImportedPackagesCore(
       case IRecord(decl) -> checkRecordMemberBodies(tbl, sigs, diag, decl)
       case IExposedRec(decl) -> checkRecordMemberBodies(tbl, sigs, diag, decl)
       case IOpaque(decl) -> checkOpaqueInvariants(tbl, sigs, diag, decl)
-      case IConfig(decl) -> checkConfigBlock(diag, decl)
+      case IConfig(decl) -> {
+        checkReservedConfigName(diag, decl, file.items[m].annotations)
+        checkConfigBlock(diag, decl)
+      }
       case IAspect(decl) -> checkAspectConfigRanges(diag, decl)
       case ITest(decl) -> checkTestBody(tbl, sigs, diag, userPkg, decl)
       case _ -> {

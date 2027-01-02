@@ -962,6 +962,61 @@ test "config.<field> with no default and a type config does not read is A0044" {
   assertTrue(isValBinding(body.statements[0], "__aspect_cfg_tags"), "the stub prelude entry keeps the body resolvable")
 }
 
+test "a negated literal default is read from the environment" {
+  val src = "package P\n" + "aspect Limit {\n" + "  config { tuned: Int = -5 }\n" + "  matches: name like \"d\"\n" +
+    "  around(args) -> ret {\n" +
+    "    val v = config.tuned\n" +
+    "    ret = proceed(args)\n" +
+    "  }\n" +
+    "}\n" +
+    "func d(): Unit { }\n"
+  val wr = parseWeaveDiags(src)
+  assertTrue(wr.diagnostics.count == 0, "no diagnostics")
+  val body = functionBody(firstFunction(wr.file, "d"))
+  assertTrue(isValBinding(body.statements[0], "__aspect_cfg_tuned"), "the field is materialised")
+  assertTrue(
+    readsConfigField(findValInit(body, "__aspect_cfg_tuned"), "__aspect_Limit", "tuned"),
+    "read from the block"
+  )
+}
+
+test "a computed default stays the aspect's literal, not an environment read" {
+  val src = "package P\n" + "aspect Limit {\n" + "  config { tuned: Int = 2 + 3 }\n" + "  matches: name like \"d\"\n" +
+    "  around(args) -> ret {\n" +
+    "    val v = config.tuned\n" +
+    "    ret = proceed(args)\n" +
+    "  }\n" +
+    "}\n" +
+    "func d(): Unit { }\n"
+  val wr = parseWeaveDiags(src)
+  assertTrue(wr.diagnostics.count == 0, "no diagnostics")
+  val body = functionBody(firstFunction(wr.file, "d"))
+  assertTrue(isValBinding(body.statements[0], "__aspect_cfg_tuned"), "the field is materialised")
+  assertTrue(
+    not readsConfigField(findValInit(body, "__aspect_cfg_tuned"), "__aspect_Limit", "tuned"),
+    "the literal the aspect writes, not read from the environment"
+  )
+}
+
+test "a refined field over a non-numeric base stays the aspect's literal" {
+  val src = "package P\n" + "aspect Limit {\n" + "  config { tuned: Char range 'a' ..= 'z' = 'b' }\n" +
+    "  matches: name like \"d\"\n" +
+    "  around(args) -> ret {\n" +
+    "    val v = config.tuned\n" +
+    "    ret = proceed(args)\n" +
+    "  }\n" +
+    "}\n" +
+    "func d(): Unit { }\n"
+  val wr = parseWeaveDiags(src)
+  assertTrue(wr.diagnostics.count == 0, "no diagnostics")
+  val body = functionBody(firstFunction(wr.file, "d"))
+  assertTrue(isValBinding(body.statements[0], "__aspect_cfg_tuned"), "the field is materialised")
+  assertTrue(
+    not readsConfigField(findValInit(body, "__aspect_cfg_tuned"), "__aspect_Limit", "tuned"),
+    "the literal the aspect writes, not read from the environment"
+  )
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // §3. #682 — `call` ambient prelude.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1170,10 +1225,7 @@ test "call.caller gives the chain the position parameters and a forwarder" {
   assertTrue(not diagsHaveCode(wr.diagnostics, "A0043"), "no A0043 for call.caller")
   val entry = firstFunction(wr.file, "__lyric_at_g")
   assertEqualInt(entry.params.count, 4, "file, line, column and x")
-  assertTrue(
-    bodyMentionsPath(functionBody(entry), "__lyric_call_caller"),
-    "the prelude carries the caller local"
-  )
+  assertTrue(bodyMentionsPath(functionBody(entry), "__lyric_call_caller"), "the prelude carries the caller local")
   val forwarder = firstFunction(wr.file, "g")
   assertEqualInt(forwarder.params.count, 1, "the public name keeps its signature")
   assertTrue(bodyMentionsPath(functionBody(forwarder), "__lyric_at_g"), "the public name forwards to the entry")

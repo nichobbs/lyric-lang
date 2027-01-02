@@ -68,7 +68,6 @@ import Lyric.Parser
 import Lyric.ContractElaborator as CE
 import Lyric.Resolve.{perFileImports}
 import Std.String as Str
-import Lyric.AnnotationMetaEmit.{aspectConfigBlockName}
 import Lyric.CallsiteExpand.{callerName, callerFileParam, callerLineParam, callerColumnParam}
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1625,7 +1624,7 @@ func aspectConfigItem(aspect: in AspectDecl): Option[Item] {
   Some(
     value = Item(
       docComments = newList(),
-      annotations = newList(),
+      annotations = wovenAnnotations(aspect.span),
       visibility = None,
       kind = IConfig(
         decl = ConfigDecl(
@@ -2768,13 +2767,6 @@ pub record GeneratedRun {
   cause: Span
 }
 
-/// The marker on an outermost wrapper the early weave generates: the weave
-/// lowered the aspect's own contracts into the wrapper body, so neither the
-/// contract elaborator nor a later weave touches it (D391).
-pub func wovenAnnotationName(): String {
-  "__lyric_woven"
-}
-
 /// Compute the package path string from a SourceFile's package decl,
 /// e.g. ["Std", "Time"] → "Std.Time".  Empty string when the package
 /// is at the root (unusual for real code).
@@ -2811,7 +2803,8 @@ func addStdImport(imports: in List[ImportDecl], name: in String, span: in Span):
       asAlias = None,
       isPubUse = false,
       isExtern = false,
-      span = span
+      span = span,
+      isInjected = true
     )
   )
   result
@@ -3116,7 +3109,11 @@ func weaveItemsCore(
             val aspect = ordered[n - 1 - i]
             val isOutermost = (i == n - 1)
             val wrapperName = if isOutermost {
-              if readsCaller { callerName(fn.name) } else { fn.name }
+              if readsCaller {
+                callerName(fn.name)
+              } else {
+                fn.name
+              }
             } else {
               fn.name + "__aspect_" + aspect.name
             }

@@ -1,0 +1,7 @@
+[package]
+name = "reject-unknown-stdlib-import"
+version = "0.1.0"
+[project]
+name = "RejectUnknownStdlibImport"
+[project.packages]
+"App" = "app"

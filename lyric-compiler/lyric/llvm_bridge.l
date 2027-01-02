@@ -3512,7 +3512,7 @@ func hoistReaderFuncs(file: in SourceFile, aspectsOnly: in Bool): SourceFile {
   }
   for it in file.items {
     match it.kind {
-      case IConfig(decl) -> if not aspectsOnly or decl.name.startsWith(Meta.aspectConfigBlockName("")) {
+      case IConfig(decl) -> if not aspectsOnly or isAspectConfigBlock(decl.name) {
         for cf in decl.fields {
           val ty = configFieldBaseType(cf.ty)
           items.add(mvInitFuncItem(decl.name + "." + cf.name, ty, configReaderCall(decl.name, cf, pkgName), cf.span))
@@ -3575,11 +3575,6 @@ func lowerConfigBlocksNative(file: in SourceFile): SourceFile {
     }
   }
   file.copy(items = items)
-}
-
-/// `LYRIC_CONFIG_<PKG>_<BLOCK>_<FIELD>`, as the dotnet and JVM lowerings derive it.
-func nativeConfigEnvVarName(pkgName: in String, blockName: in String, fieldName: in String): String {
-  Meta.configEnvVarName(pkgName, blockName, fieldName)
 }
 
 func configLitExpr(lit: in Literal, sp: in Span): Expr {
@@ -3708,7 +3703,7 @@ func configReaderCall(blockName: in String, cf: in ConfigField, pkgName: in Stri
     case None -> LiteralBound(ok = true, isFloat = false, l = 0i64, d = 0.0)
   }
   val args: List[CallArg] = newList()
-  args.add(configStringArg(nativeConfigEnvVarName(pkgName, blockName, cf.name), sp))
+  args.add(configStringArg(Meta.configEnvVarName(pkgName, blockName, cf.name), sp))
   args.add(configStringArg(blockName + "." + cf.name, sp))
   val reader = match typeName {
     case "Bool" -> {

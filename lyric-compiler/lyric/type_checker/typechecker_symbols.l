@@ -1464,6 +1464,7 @@ pub func symTablePackageReexportsAnything(tbl: in SymbolTable, pkg: in String): 
 
 /// The packages the name `name` comes from when `pkg` re-exports it by name (`pub use P.{name}`, D1686): `P`, what
 /// `P` re-exports whole, and, through any further by-name re-export of `name`, theirs.
+/// `Lyric.Resolve.reexportedNames` walks the same chain over the resolver's tables; change both together.
 pub func symTableNamedReexportOrigins(tbl: in SymbolTable, pkg: in String, name: in String): List[String] {
   val origins: List[String] = newList()
   val queue = symTableReexportClosure(tbl, pkg)

@@ -173,7 +173,8 @@ pub func reexportClosure(tbl: in DeclTable, pkg: in String): List[String] {
   acc
 }
 
-/// Whether a re-export entry names one declaration (`P::name`) rather than a package.
+/// Whether a re-export entry names one declaration (`P::name`) rather than a package.  A package name cannot
+/// contain `::`, so the separator cannot be part of a package entry.
 pub func isReexportedName(entry: in String): Bool {
   entry.contains("::")
 }
@@ -186,6 +187,7 @@ pub record ReexportedName {
 
 /// The names `pkg` re-exports by name (`pub use P.{n}`, D1686): its own, those of the packages it re-exports whole,
 /// and, where `P` itself only re-exports `n`, the packages `n` comes from through `P`.
+/// The checker walks the same chain over its own tables in `symTableNamedReexportOrigins`; change both together.
 pub func reexportedNames(tbl: in DeclTable, pkg: in String): List[ReexportedName] {
   val acc: List[ReexportedName] = newList()
   val seen: Map[String, Bool] = newMap()

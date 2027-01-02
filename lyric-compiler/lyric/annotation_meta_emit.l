@@ -112,12 +112,6 @@ func collectArgs(anns: in Annotation): List[AnnotatedArg] {
   acc
 }
 
-/// The name of the `config` block the weave adds for aspect `aspectName`; its fields read
-/// `LYRIC_ASPECT_<NAME>_<FIELD>` (docs/26 section 8).
-pub func aspectConfigBlockName(aspectName: in String): String {
-  "__aspect_" + aspectName
-}
-
 /// The environment variable a `config { }` field reads at initialisation
 /// (D046, docs/25 section 3): `LYRIC_CONFIG_<PKG>_<BLOCK>_<FIELD>`, dots in the
 /// package name becoming underscores, everything upper-cased.  This is the same
@@ -125,9 +119,8 @@ pub func aspectConfigBlockName(aspectName: in String): String {
 /// the config-override seam (D230), so the runtime reader takes it from this
 /// document instead of re-deriving it.
 pub func configEnvVarName(packageName: in String, blockName: in String, fieldName: in String): String {
-  if blockName.startsWith(aspectConfigBlockName("")) {
-    val prefix = aspectConfigBlockName("")
-    val aspect = blockName.substring(prefix.length, blockName.length - prefix.length)
+  if isAspectConfigBlock(blockName) {
+    val aspect = blockName.substring(aspectConfigPrefix.length, blockName.length - aspectConfigPrefix.length)
     return "LYRIC_ASPECT_" + aspect.toUpper() + "_" + fieldName.toUpper()
   }
   "LYRIC_CONFIG_" + packageName.replace(".", "_").toUpper() + "_" + blockName.toUpper() + "_" + fieldName.toUpper()
