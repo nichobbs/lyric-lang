@@ -91,15 +91,27 @@ func restoredCallerEntry(
   for p in sig.params {
     params.add(p)
   }
-  val entryName = match dot {
+  val mark = dottedSegmentMark()
+  match dot {
     case Some(at) -> {
-      val mark = dottedSegmentMark()
       val member = name.substring(at + 2, name.length - at - 2 - mark.length)
-      name.substring(0, at + 2) + callerName(member) + mark
+      val entryName = name.substring(0, at + 2) + callerName(member) + mark
+      restoredEntry(it, restored, pkg, entryName, sig.typeParamCount, params, sig.ret, sig.isAsync)
     }
-    case None -> callerName(plain)
+    case None -> {
+      val entryName = callerName(plain)
+      // The interface declares a dot-named function `T.m` as the method `m` of `T`.
+      val listed = match entryName.indexOf(".") {
+        case Some(at) -> Some(
+          value = entryName.substring(0, at) + "::" +
+            entryName.substring(at + 1, entryName.length - at - 1) +
+            mark
+        )
+        case None -> None
+      }
+      restoredEntry(it, restored, pkg, entryName, sig.typeParamCount, params, sig.ret, sig.isAsync, listed)
+    }
   }
-  restoredEntry(it, restored, pkg, entryName, sig.typeParamCount, params, sig.ret, sig.isAsync)
 }
 
 // The arguments that carry the position of `e`: the file's name (no directory, so a build does not depend on where it

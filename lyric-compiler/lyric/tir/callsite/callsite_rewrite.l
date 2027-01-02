@@ -637,8 +637,11 @@ func restoredEntry(
   params: in List[TParamTy],
   ret: in Ty,
   isAsync: in Bool,
+  listed: in Option[String] = None,
 ): Option[TSymEntry] {
-  if not restoredNames(it, restored, pkg).containsKey(name + "/" + toString(params.count)) {
+  // `listed` is the name the interface records the function under, when it differs from the one its symbol takes.
+  val known = match listed { case Some(n) -> n; case None -> name }
+  if not restoredNames(it, restored, pkg).containsKey(known + "/" + toString(params.count)) {
     return None
   }
   var holes = ""
