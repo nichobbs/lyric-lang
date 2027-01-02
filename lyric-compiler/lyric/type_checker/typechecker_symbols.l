@@ -839,6 +839,7 @@ pub record SymbolTable {
   /// expression's span): the union the pattern matches, which the JVM
   /// resolves the case name in before the enclosing package's unions (#7761).
   memberRecvClasses: Map[String, String]
+  memberRecvNodesTmp: Map[Int, String]
   /// The first symbol declaring each type id, keyed by the id, filled lazily
   /// by `symTableTypeSymbolOf` as symbols are appended.
   typeSymbolsById: Map[String, Symbol]
@@ -1212,6 +1213,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     effectCallSites = newMap(),
     mutableModuleVals = newList(),
     memberRecvClasses = newMap(),
+    memberRecvNodesTmp = newMap(),
     typeSymbolsById = newMap(),
     typeSymbolsIndexed = newList(),
     methodDeclBySpan = newMap(),

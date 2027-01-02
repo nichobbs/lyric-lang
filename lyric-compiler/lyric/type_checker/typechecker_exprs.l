@@ -20792,7 +20792,7 @@ func recordCasePatternUnion(tbl: in SymbolTable, sp: in Span, ty: in Type): Unit
   match unrefine(ty) {
     case TyUser(tid, _, _) -> match symTableTypeSymbolOf(tbl, tid) {
       case Some(sym) -> match sym.kind {
-        case DKUnion(_, _) -> recordMemberRecvClass(tbl, sp, ty)
+        case DKUnion(_, _) -> recordMemberRecvClass(tbl, sp, 0, ty)
         case _ -> ()
       }
       case None -> ()
@@ -20806,7 +20806,7 @@ func recordCasePatternUnion(tbl: in SymbolTable, sp: in Span, ty: in Type): Unit
 // on every backend are recorded: an enum, interface or extern type has no
 // such class, and a type parameter or error type carries nothing to narrow
 // to.
-func recordMemberRecvClass(tbl: in SymbolTable, sp: in Span, t: in Type): Unit {
+func recordMemberRecvClass(tbl: in SymbolTable, sp: in Span, node: in Int, t: in Type): Unit {
   match unrefine(t) {
     // #8668: the stdlib `List` a method is called on, under its own key
     // prefix.  MSIL erases a `List` of tuples to `object`, so `indexOf`,
@@ -20817,7 +20817,7 @@ func recordMemberRecvClass(tbl: in SymbolTable, sp: in Span, t: in Type): Unit {
         tbl.memberRecvClasses.add(lkey, "Std.CollectionsHost.List")
       }
     } else {
-      recordMemberRecvClassOfUser(tbl, sp, tid)
+      recordMemberRecvClassOfUser(tbl, sp, node, tid)
     }
     case _ -> ()
   }
@@ -20865,7 +20865,7 @@ func recordGenericIfaceResult(tbl: in SymbolTable, sp: in Span, pick: in Option[
   }
 }
 
-func recordMemberRecvClassOfUser(tbl: in SymbolTable, sp: in Span, tid: in SymbolId): Unit {
+func recordMemberRecvClassOfUser(tbl: in SymbolTable, sp: in Span, node: in Int, tid: in SymbolId): Unit {
   match symTableTypeSymbolOf(tbl, tid) {
     case Some(sym) -> {
       val isClass = match sym.kind {
@@ -20886,6 +20886,9 @@ func recordMemberRecvClassOfUser(tbl: in SymbolTable, sp: in Span, tid: in Symbo
         val key = recordCopySiteKey(sp)
         if not tbl.memberRecvClasses.containsKey(key) {
           tbl.memberRecvClasses.add(key, sym.originPackage + "." + sym.name)
+        }
+        if node != 0 and not tbl.memberRecvNodesTmp.containsKey(node) {
+          tbl.memberRecvNodesTmp.add(node, sym.originPackage + "." + sym.name)
         }
       }
     }
@@ -21435,7 +21438,7 @@ func inferExprCore(
           match cachedRecvType {
             case Some(rt0) -> {
               memberRecvTy = Some(value = hostStringReceiverType(rt0))
-              recordMemberRecvClass(tbl, recvE2.span, rt0)
+              recordMemberRecvClass(tbl, recvE2.span, recvE2.nodeId, rt0)
             }
             case None -> {
               // `lyric.db.Postgres` in `lyric.db.Postgres.connect(...)` names a
@@ -21458,7 +21461,7 @@ func inferExprCore(
                 case _ -> inferExpr(sc, tbl, sigs, recvDiag, recvE2)
               }
               memberRecvTy = Some(value = hostStringReceiverType(rt1))
-              recordMemberRecvClass(tbl, recvE2.span, rt1)
+              recordMemberRecvClass(tbl, recvE2.span, recvE2.nodeId, rt1)
             }
           }
         }
@@ -22535,7 +22538,7 @@ func inferExprCore(
         case _ -> inferExpr(sc, tbl, sigs, diag, recv)
       }
       val rt = hostStringReceiverType(rawRecvTy)
-      recordMemberRecvClass(tbl, recv.span, rt)
+      recordMemberRecvClass(tbl, recv.span, recv.nodeId, rt)
       match unrefine(rt) {
         case TyArray(Some(n), _, _) -> if name == "length" {
           exemptArrayCopy(tbl, recv)

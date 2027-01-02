@@ -4408,6 +4408,7 @@ pub func pipeCheckFront(
     opts.bindListLiteralTypes and tcRes.symbols.covariantSites.count > 0
   )
   val checked = withHelpers
+  siteDiffTmp(checked, tcRes.symbols)
 
   // V0001 and V0002 for the packages this file imports that a build holds an interface of (a dependency, or a
   // package built earlier in the same build) are decided per function, from the interface (docs/70 §10.3, D1184).
@@ -6681,4 +6682,41 @@ pub func pipeBundledPackageTir(
     }
   }
   Some(value = pb)
+}
+
+func siteDiffTmp(file: in SourceFile, tbl: in SymbolTable): Unit {
+  val _ = mapExprsInFile(file, { x: Expr ->
+    match x.kind {
+      case ECall(fn, _) -> {
+        match fn.kind {
+          case EMember(recv, _) -> {
+            val before = match mapGet(tbl.memberRecvClasses, recordCopySiteKey(recv.span)) { case Some(a) -> a; case None -> "-" }
+            val after = match mapGet(tbl.memberRecvNodesTmp, recv.nodeId) { case Some(a) -> a; case None -> "-" }
+            if before != after {
+              Console.error("SITEDIFF recv " + before + " / " + after + " at " + toString(recv.span.startPos.line))
+            }
+          }
+          case _ -> ()
+        }
+        val applies = match fn.kind {
+          case EPath(p) -> p.segments.count == 1
+          case EMember(r, _) -> match r.kind { case EPath(rp) -> rp.segments.count == 1; case _ -> false }
+          case _ -> false
+        }
+        if applies {
+          val key = match fn.kind { case EPath(p) -> recordCopySiteKey(p.span); case _ -> methodCallSiteKey(fn) }
+          val before = match mapGet(tbl.calleeSites, key) { case Some(a) -> a; case None -> "-" }
+          val after = match mapGet(tbl.calleeByNode, x.nodeId) {
+            case Some(id) -> match defPathKeyOf(tbl.interner, id) { case Some(k) -> if Str.contains(k, "(") { k } else { "-" }; case None -> "-" }
+            case None -> "-"
+          }
+          if before != after {
+            Console.error("SITEDIFF callee " + before + " / " + after + " at " + toString(x.span.startPos.line))
+          }
+        }
+      }
+      case _ -> ()
+    }
+    x
+  })
 }
