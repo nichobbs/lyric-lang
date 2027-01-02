@@ -37,7 +37,7 @@ An optional `except name in { fn1, fn2 }` suffix excludes specific functions by 
 
 **`proceed(args)`** executes the matched function with the original arguments. Everything before it is pre-advice; everything after is post-advice. You can call it zero times (skip the original function entirely) or more than once (retry, repeat). The most common pattern is a single call.
 
-Matching aspects are package-private: an `aspect` block weaves over functions in the same package only. A `pub aspect` without a `matches:` clause is an exportable template — see §22.6 for current limitations.
+Matching aspects are package-private: an `aspect` block weaves over functions in the same package only. A `pub aspect` without a `matches:` clause is an exportable template — see §22.6.
 
 ## §22.2 Composition order
 
@@ -154,9 +154,7 @@ around(args) -> ret {
 
 `proceed(args)` may appear anywhere in the around body, including inside loops, if-branches, and try blocks.
 
-## §22.6 Features not yet implemented
-
-The following features are designed and specified in `docs/26-aspects.md` but not yet wired in the compiler:
+## §22.6 The `call` value, `config` and templates
 
 **`call` context.** Inside the `around` body, the ambient `call` value
 exposes compile-time-known metadata about the weave site: `call.shortName`,
@@ -175,10 +173,13 @@ milliseconds) is wired (#1298): the weaver captures
 `Std.Time.monotonicNanos()` around each `proceed(args)` call and
 auto-injects `import Std.Time` (deduplicated) into the woven file;
 the value reads `Some(ms)` after `proceed` returns and `None` before
-`proceed` runs or when the body never calls it.  `call.caller` needs
-a caller-site stack walk that is not implemented; references surface
-as an **A0043** weave-time diagnostic naming the unrecognised field
-and listing the recognised ones.
+`proceed` runs or when the body never calls it.  `call.caller` is the
+`Option[SourceLoc]` (`Std.SourceLoc`) of the direct call that entered the
+function: the file's name, line and column, so a log line can say which call
+site reached a handler.  It is `None` for a call through a function value or an
+interface, from host code or as an entry point, and for a generic or dot-named
+function of a compiled library.  An unknown field is an **A0043** weave-time
+diagnostic naming the field and listing the recognised ones.
 
 **`config {}` injection.** A field may be a numeric range
 (`perMinute: Int range 1 ..= 1000 = 60`); a default or an instance override

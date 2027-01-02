@@ -4076,7 +4076,7 @@ The aspect name in `@no_aspect("Name")` is a string literal matching the aspect'
 | A0009 | Aspect defines neither `around` advice nor any contract clause |
 | A0013 | `wraps:`/`inside:` references an aspect not declared in the package |
 | A0042 | `@inline_template` aspect body references `args.<field>` that does not match any parameter of the matched function |
-| A0043 | `call.<field>` references an ambient field the weaver does not recognise (recognised: `shortName`, `qualifiedName`, `modulePath`, `sourceLocation`, `annotations`, `aspect`) |
+| A0043 | `call.<field>` references an ambient field the weaver does not recognise (recognised: `shortName`, `qualifiedName`, `modulePath`, `sourceLocation`, `caller`, `annotations`, `aspect`) |
 | A0044 | `config.<field>` references an aspect `config { }` field that has no default and a type the environment cannot give (`docs/26 §8`) — add a default or remove the reference |
 
 A0007, A0008, A0009, and A0013 are specified but not yet emitted by the current compiler. Aspects without an `around` body are silently skipped by the weaver; unresolved `wraps:`/`inside:` names are silently ignored. These checks are planned for a follow-up milestone.
@@ -4097,9 +4097,7 @@ requires:`) and A0041 (template-imports diagnostic referenced in
 
 The following are specified but not yet fully woven:
 
-- The `call` ambient value's `call.caller` field (caller-site
-  location) needs caller-site capture that is not implemented;
-  references surface as A0043 weave-time diagnostics. The
+- The `call` ambient value's
   compile-time-known fields (`shortName`, `qualifiedName`,
   `modulePath`, `sourceLocation`, `annotations`, `aspect`) are
   wired and rewritten by the weaver as `__lyric_call_<name>`
@@ -4115,6 +4113,11 @@ The following are specified but not yet fully woven:
   (deduplicated) into the woven file; the value is `Some(ms)`
   after `proceed` returns and `None` before / when the body never
   calls `proceed`.
+- `call.caller` (`Option[Std.SourceLoc.SourceLoc]`, docs/26 §4.3, D1720) is
+  the position of the direct call that entered the function (the file's name
+  without its directory, line and column), and `None` when it was reached
+  through a function value or an interface, from host code, as an entry point,
+  or, for a generic or dot-named function of a compiled library, at all.
 - `pub aspect` templates and consumer-side instantiation
   (`aspect X from Pkg.Y`) — parsed by the compiler but the weaver
   does not act on them.

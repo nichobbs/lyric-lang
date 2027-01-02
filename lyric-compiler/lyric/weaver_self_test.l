@@ -1159,21 +1159,24 @@ test "unknown call.<field> emits A0043 weave diagnostic" {
   assertTrue(diagsHaveCode(wr.diagnostics, "A0043"), "A0043 emitted for unknown call.bogus")
 }
 
-test "call.caller emits A0043 (caller-site capture unavailable)" {
-  // `call.caller` is specified in docs/26 §4.3 as "when available";
-  // the weaver has no caller-site capture, so it stays an A0043 —
-  // distinct from `call.elapsed`, which IS wired (#1298).
+test "call.caller gives the chain the position parameters and a forwarder" {
   val src = "package P\n" + "aspect Trace {\n" + "  matches: name like \"g\"\n" + "  around(args) -> ret {\n" +
     "    val c = call.caller\n" +
-    "    proceed(args)\n" +
+    "    ret = proceed(args)\n" +
     "  }\n" +
     "}\n" +
-    "func g(): Int { 0 }\n"
+    "func g(x: Int): Int { x }\n"
   val wr = parseWeaveDiags(src)
-  val wrapper = firstFunction(wr.file, "g")
-  val body = functionBody(wrapper)
-  assertTrue(bodyHasMemberAccess(body, "call", "caller"), "call.caller left intact in AST")
-  assertTrue(diagsHaveCode(wr.diagnostics, "A0043"), "A0043 emitted for call.caller")
+  assertTrue(not diagsHaveCode(wr.diagnostics, "A0043"), "no A0043 for call.caller")
+  val entry = firstFunction(wr.file, "__lyric_at_g")
+  assertEqualInt(entry.params.count, 4, "file, line, column and x")
+  assertTrue(
+    bodyMentionsPath(functionBody(entry), "__lyric_call_caller"),
+    "the prelude carries the caller local"
+  )
+  val forwarder = firstFunction(wr.file, "g")
+  assertEqualInt(forwarder.params.count, 1, "the public name keeps its signature")
+  assertTrue(bodyMentionsPath(functionBody(forwarder), "__lyric_at_g"), "the public name forwards to the entry")
 }
 
 test "call prelude is omitted when the body never references call.<x>" {
@@ -1223,11 +1226,10 @@ test "repeated unknown call.<field> emits at most one A0043" {
   // Regression for review #1299: `tryMemberRewrite` previously
   // appended to argsErrors once per occurrence, so an aspect body
   // referencing the same unknown field twice produced two A0043
-  // diagnostics.  (`call.caller` is the unknown field here —
-  // `call.elapsed` no longer qualifies since #1298 wired it.)
+  // diagnostics.  (`call.bogus` names no field.)
   val src = "package P\n" + "aspect Trace {\n" + "  matches: name like \"r\"\n" + "  around(args) -> ret {\n" +
-    "    val a = call.caller\n" +
-    "    val b = call.caller\n" +
+    "    val a = call.bogus\n" +
+    "    val b = call.bogus\n" +
     "    proceed(args)\n" +
     "  }\n" +
     "}\n" +

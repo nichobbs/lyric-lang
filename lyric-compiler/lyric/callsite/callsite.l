@@ -41,6 +41,22 @@ pub func sourceName(irName: in String): String {
   Str.replace(irName, "." + bodyName(""), ".")
 }
 
+/// The name of the entry of a woven function `name` that takes the caller's position (`call.caller`, docs/26 §4.3).
+pub func callerName(name: in String): String {
+  val dot = Str.lastIndexOf(name, ".")
+  match dot {
+    case Some(i) -> name.substring(0, i + 1) + "__lyric_at_" + name.substring(i + 1, name.length - i - 1)
+    case None -> "__lyric_at_" + name
+  }
+}
+
+/// The parameters that entry takes ahead of the function's own: the caller's file name, line and column.
+pub val callerFileParam: String = "__lyric_caller_file"
+
+pub val callerLineParam: String = "__lyric_caller_line"
+
+pub val callerColumnParam: String = "__lyric_caller_column"
+
 /// The extra parameter of a precondition entry: the caller's call site.
 pub val siteParam: String = "__lyric_site"
 
@@ -139,9 +155,10 @@ pub func isPreEntryName(name: in String): Bool {
   name.startsWith(preName("")) or name.startsWith(ifacePrePrefix) or name.startsWith(implPrePrefix)
 }
 
-/// Whether `name` is an entry of the caller-side checks: a precondition entry or a body entry.
+/// Whether `name` is an entry a consumer calls: a precondition entry, a body entry, or the entry of a woven function
+/// that takes the caller's position.
 pub func isCallerEntryName(name: in String): Bool {
-  isPreEntryName(name) or name.startsWith(bodyName(""))
+  isPreEntryName(name) or name.startsWith(bodyName("")) or name.startsWith(callerName(""))
 }
 
 // The receiver parameter of an interface method's precondition entry: `self` is typed as `Self` in a top-level
