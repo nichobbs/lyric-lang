@@ -93,6 +93,8 @@ test "a host List bound to a String slice is a real array (#9272)" {
   assertEqual(pathCombine(g()), "x/y", "closure result")
 }
 
+extern type HostEnv = "System.Environment"
+
 // A slice of `T?` is an `object[]`, and is read as one (#9272).
 func countAndJoin(o: in String?): String {
   val xs: slice[String?] = [o, o]
@@ -104,7 +106,13 @@ func countAndJoin(o: in String?): String {
 }
 
 test "a slice of T? reads and copies as the object array it is (#9272)" {
-  assertEqual(countAndJoin("a"), "2,a,a,1,4", "a present element")
+  // No Lyric value converts to `String?` (#10613): the present one comes from the host.
+  HostEnv.SetEnvironmentVariable("LYRIC_SLICE_SELFTEST_9272", "a")
+  assertEqual(
+    countAndJoin(HostEnv.GetEnvironmentVariable("LYRIC_SLICE_SELFTEST_9272")),
+    "2,a,a,1,4",
+    "a present element"
+  )
   val none: String? = default()
   assertEqual(countAndJoin(none), "2,none,none,1,4", "a missing element")
 }
