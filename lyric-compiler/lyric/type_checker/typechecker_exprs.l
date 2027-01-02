@@ -4928,34 +4928,38 @@ func recordGeneratorCallSite(tbl: in SymbolTable, nodeId: in Int, isGen: in Bool
 // a generator.  Cleared and set by the `ECall` arm exactly like
 // `recordGeneratorCallSite`, so a re-inference of the same call leaves the
 // last resolution's answer.
-func recordAsyncCallSite(tbl: in SymbolTable, span: in Span, isAsyncCall: in Bool): Unit {
-  val key = recordCopySiteKey(span)
+func recordAsyncCallSite(tbl: in SymbolTable, node: in Int, isAsyncCall: in Bool): Unit {
+  if node == 0 {
+    return
+  }
   if isAsyncCall {
-    if not tbl.asyncCallSites.containsKey(key) {
-      tbl.asyncCallSites.add(key, true)
+    if not tbl.asyncCallSites.containsKey(node) {
+      tbl.asyncCallSites.add(node, true)
     }
-  } else if tbl.asyncCallSites.containsKey(key) {
-    tbl.asyncCallSites.remove(key)
+  } else if tbl.asyncCallSites.containsKey(node) {
+    tbl.asyncCallSites.remove(node)
   }
 }
 
 // D149: note whether the call at `span` binds to an `@io` function or a
 // protected type's `entry`.  Cleared and set like `recordAsyncCallSite`, so a
 // re-inference of the same call keeps only the last resolution's answer.
-func recordEffectCallSite(tbl: in SymbolTable, span: in Span, sig: in ResolvedSignature, callee: in Expr): Unit {
-  val key = recordCopySiteKey(span)
-  if tbl.effectCallSites.containsKey(key) {
-    tbl.effectCallSites.remove(key)
+func recordEffectCallSite(tbl: in SymbolTable, call: in Expr, sig: in ResolvedSignature, callee: in Expr): Unit {
+  if call.nodeId == 0 {
+    return
   }
+  clearEffectCallSite(tbl, call.nodeId)
   if sig.isIo or sig.isEntry {
-    tbl.effectCallSites.add(key, EffectCallSite(span = span, callee = calleeText(callee), isEntry = sig.isEntry))
+    tbl.effectCallSites.add(
+      call.nodeId,
+      EffectCallSite(span = call.span, callee = calleeText(callee), isEntry = sig.isEntry)
+    )
   }
 }
 
-func clearEffectCallSite(tbl: in SymbolTable, span: in Span): Unit {
-  val key = recordCopySiteKey(span)
-  if tbl.effectCallSites.containsKey(key) {
-    tbl.effectCallSites.remove(key)
+func clearEffectCallSite(tbl: in SymbolTable, node: in Int): Unit {
+  if tbl.effectCallSites.containsKey(node) {
+    tbl.effectCallSites.remove(node)
   }
 }
 
@@ -21954,8 +21958,8 @@ func inferExprCore(
       }
       recordGeneratorCallSite(tbl, e.nodeId, false)
       recordEmptyCollectionCtorSite(tbl, e.nodeId, false)
-      recordAsyncCallSite(tbl, e.span, false)
-      clearEffectCallSite(tbl, e.span)
+      recordAsyncCallSite(tbl, e.nodeId, false)
+      clearEffectCallSite(tbl, e.nodeId)
       match directSig {
         case Some(_) -> ()
         case None -> recordExplicitTypeArgCall(sc, tbl, sigs, e.span, fn, args, argTypes, e.nodeId)
@@ -21974,8 +21978,8 @@ func inferExprCore(
             case _ -> ()
           }
           recordGeneratorCallSite(tbl, e.nodeId, sig.isGenerator)
-          recordAsyncCallSite(tbl, e.span, sig.isAsync and not sig.isGenerator)
-          recordEffectCallSite(tbl, e.span, sig, fn)
+          recordAsyncCallSite(tbl, e.nodeId, sig.isAsync and not sig.isGenerator)
+          recordEffectCallSite(tbl, e, sig, fn)
           sendNoteCall(tbl, e.span, sig, calleeText(fn), args, argTypes, memberRecvTy, false)
           recordEmptyCollectionCtorSite(tbl, e.nodeId, isStdEmptyCollectionCtor(sig, fn))
           if callArgsHaveHoistHazard(args) {
@@ -22143,8 +22147,8 @@ func inferExprCore(
                       recordMethodCallArity(tbl, fn, args.count, mp.sig.params.count, pickedDotNamed)
                     }
                     recordGeneratorCallSite(tbl, e.nodeId, mp.sig.isGenerator)
-                    recordAsyncCallSite(tbl, e.span, mp.sig.isAsync and not mp.sig.isGenerator)
-                    recordEffectCallSite(tbl, e.span, mp.sig, fn)
+                    recordAsyncCallSite(tbl, e.nodeId, mp.sig.isAsync and not mp.sig.isGenerator)
+                    recordEffectCallSite(tbl, e, mp.sig, fn)
                     match memberRecvTy {
                       case Some(mrt) -> noteUnsolvedMethodCall(sc, tbl, fn, mp, mrt, args, argTypes, e.nodeId)
                       case None -> ()
@@ -22317,7 +22321,7 @@ func inferExprCore(
                     }
                     match instantiateBuiltinCall(qualifiedBuiltinCalleeType(tbl, fn, fnT), argTypes) {
                       case TyFunction(paramTypes, ret, fnIsAsync) -> {
-                        recordAsyncCallSite(tbl, e.span, fnIsAsync)
+                        recordAsyncCallSite(tbl, e.nodeId, fnIsAsync)
                         if calleeIsFuncValue(sc, tbl, fn, memberRecvTy, memberName) {
                           sendNoteFuncValueCall(tbl, e.span, calleeText(fn))
                           if not tbl.builtinByNode.containsKey(e.nodeId) {

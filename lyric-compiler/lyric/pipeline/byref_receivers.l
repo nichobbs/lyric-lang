@@ -412,7 +412,7 @@ pub func rewriteByRefDotCalls(file: in SourceFile, sites: in Map[Int, ByRefDotCa
                     ri = ri + 1
                   }
                   val member = Expr(kind = EMember(receiver = recv, memberName = site.name), span = fn.span)
-                  Expr(kind = ECall(fn = member, args = rest), span = e.span)
+                  Expr(kind = ECall(fn = member, args = rest), span = e.span, nodeId = e.nodeId)
                 }
                 case CANamed(_, _, _) -> e
               }
@@ -436,12 +436,12 @@ pub func rewriteByRefDotCalls(file: in SourceFile, sites: in Map[Int, ByRefDotCa
                   for a in args {
                     fullArgs.add(a)
                   }
-                  Expr(kind = ECall(fn = target, args = fullArgs), span = e.span)
+                  Expr(kind = ECall(fn = target, args = fullArgs), span = e.span, nodeId = e.nodeId)
                 }
                 case _ -> e
               }
             } else {
-              Expr(kind = ECall(fn = target, args = args), span = e.span)
+              Expr(kind = ECall(fn = target, args = args), span = e.span, nodeId = e.nodeId)
             }
           }
           case None -> e

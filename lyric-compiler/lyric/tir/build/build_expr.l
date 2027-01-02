@@ -80,8 +80,8 @@ pub record BuildEnv {
   yieldTy: List[Ty] = newList()
   /// Holds `true` while the body of an `async func` is built (D1377): an unawaited call of an async callee in it awaits in place.
   asyncFn: List[Bool] = newList()
-  /// The span keys (`recordCopySiteKey`, as the checker keys `asyncCallSites`) of the calls that are the operand of an `await` or `spawn`: not awaited a second time.
-  awaitedCalls: List[String] = newList()
+  /// The `NodeId`s (as the checker keys `asyncCallSites`) of the calls that are the operand of an `await` or `spawn`: not awaited a second time.
+  awaitedCalls: List[Int] = newList()
   /// While a default argument is being built and refreshed (empty or one entry): the highest local
   /// number declared before it began.  A local numbered above it was declared by the default itself (a
   /// lambda's parameter), so the refresh keeps a read of it; a read of any other local is the caller's.
@@ -3949,22 +3949,22 @@ pub func buildExpr(env: in BuildEnv, e: in Expr): Option[TExpr] {
 
 /// The operand of an `await` or `spawn`: built as it is written, its call (if it is one) not awaited again by `wrapImplicitAwait`.
 func buildAwaitOperand(env: in BuildEnv, inner: in Expr): Option[TExpr] {
-  env.awaitedCalls.add(recordCopySiteKey(inner.span))
+  env.awaitedCalls.add(inner.nodeId)
   buildExpr(env, inner)
 }
 
 /// An unawaited call of an `async func` inside an `async func` awaits in place (docs/01 section 7.1): the checker recorded the call
-/// (`asyncCallSites`, keyed by its span, #7838), and the typed IR makes the await explicit, so that a pass or a backend never rediscovers it from the callee (D1377).  A lambda's body is not the function's: its calls
+/// (`asyncCallSites`, #7838), and the typed IR makes the await explicit, so that a pass or a backend never rediscovers it from the callee (D1377).  A lambda's body is not the function's: its calls
 /// block, as before.
 func wrapImplicitAwait(env: in BuildEnv, e: in Expr, built: in TExpr): TExpr {
   match e.kind {
     case ECall(_, _) -> ()
     case _ -> return built
   }
-  if env.asyncFn.count == 0 or env.lambdas.count > 0 or env.awaitedCalls.contains(recordCopySiteKey(e.span)) {
+  if env.asyncFn.count == 0 or env.lambdas.count > 0 or env.awaitedCalls.contains(e.nodeId) {
     return built
   }
-  if not env.ctx.tbl.asyncCallSites.containsKey(recordCopySiteKey(e.span)) {
+  if not env.ctx.tbl.asyncCallSites.containsKey(e.nodeId) {
     return built
   }
   TExpr(id = freshNodeId(env), ty = built.ty, span = built.span, kind = XAwait(inner = built))

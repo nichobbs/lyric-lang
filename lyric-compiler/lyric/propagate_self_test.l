@@ -262,7 +262,7 @@ func diagnosticsOf(src: in String, propagateHazard: in Bool, callHazard: in Bool
   val noImports: List[ImportedMeta] = newList()
   val noItems: List[Item] = newList()
   val mc = checkFileWithImportsAndExtra(
-    file,
+    tc.file,
     noImports,
     noItems,
     ImplicitAwaits(

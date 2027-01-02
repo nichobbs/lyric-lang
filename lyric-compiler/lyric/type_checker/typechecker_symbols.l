@@ -799,12 +799,12 @@ pub record SymbolTable {
   /// signature the call binds to.  A direct call to an async function awaits
   /// in place (docs/01 §7.1); `Lyric.Tir.Propagate` makes that await explicit on
   /// targets whose lowering needs it (#7838).
-  asyncCallSites: Map[String, Bool]
+  asyncCallSites: Map[Int, Bool]
   /// The calls whose resolved callee is an `@io` function or a protected
   /// type's `entry`, keyed like `asyncCallSites` and written by the same
   /// arm (D149).  `Lyric.Pipeline` reports them in a package that may not
   /// do I/O (Y0003, Y0008).
-  effectCallSites: Map[String, EffectCallSite]
+  effectCallSites: Map[Int, EffectCallSite]
   /// Module-level values that are shared mutable state (D149): a collection
   /// or other extern host object, or a protected-type instance.
   /// `Lyric.Pipeline` reports them in a package that may not do I/O (Y0007).
