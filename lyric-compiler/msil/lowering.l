@@ -3982,6 +3982,19 @@ pub func lowerMNullaryUnionCase(r: in MRecord, ctx: in LoweringCtx): Int {
   caseTypeDefRow
 }
 
+/// Whether a union case of `fieldCount` fields in a union of `arity` type parameters is a singleton: a static
+/// `Instance` field and a `.cctor` (`lowerMNullaryUnionCase`).  A generic nullary case is a zero-field record instead,
+/// as a static field would be per instantiation (Q-GEN-001).  `lowerMUnion` and the token pre-scan both ask this.
+pub func unionCaseIsSingletonMsil(fieldCount: in Int, arity: in Int): Bool {
+  fieldCount == 0 and arity == 0
+}
+
+/// Whether a distinct type gets a `tryFrom` method: only when `Std.Core.Result` and its cases are referenced.
+/// `lowerMDistinctType` and the token pre-scan both ask this.
+pub func distinctHasTryFromMsil(ctx: in LoweringCtx): Bool {
+  ctx.stdCoreResultOk2Row.count > 0 and ctx.stdCoreResultErr2Row.count > 0 and ctx.stdCoreResultRow.count > 0
+}
+
 // Lower an MUnion as an abstract base class + one sealed case class per variant.
 // Returns the 1-based TypeDef row of the abstract base class.
 pub func lowerMUnion(u: in MUnion, ctx: in LoweringCtx): Int {
@@ -4109,7 +4122,7 @@ pub func lowerMUnion(u: in MUnion, ctx: in LoweringCtx): Int {
     // type's static `Instance` field is per-instantiation — F# constructs the
     // nullary generic case via `newobj` each time instead (Q-GEN-001).  A
     // non-generic nullary case keeps the singleton (reference equality).
-    if c.fields.count == 0 and c.generics.count == 0 {
+    if unionCaseIsSingletonMsil(c.fields.count, c.generics.count) {
       lowerMNullaryUnionCase(rec, ctx)
     } else {
       lowerMRecord(rec, ctx)
@@ -4363,8 +4376,7 @@ pub func lowerMDistinctType(d: in MDistinctType, ctx: in LoweringCtx): Int {
   recordPredictedFieldRow(ctx, d.className, "value", fRow)
   val valueFieldTok = 0x04000000 + firstField
 
-  val hasTryFrom = ctx.stdCoreResultOk2Row.count > 0 and ctx.stdCoreResultErr2Row.count > 0 and
-    ctx.stdCoreResultRow.count > 0
+  val hasTryFrom = distinctHasTryFromMsil(ctx)
   val convName = distinctConvName(d.inner)
   val rangeMsg = simpleName + ".from: value out of range " + (if d.hasRange { distinctRangeDesc(d) } else { "" })
   val tryFromMsg = simpleName + ".tryFrom: value out of range " + (if d.hasRange { distinctRangeDesc(d) } else { "" })
