@@ -855,7 +855,8 @@ builder (I0002) rather than on the current checker.
 
   Status: step 1 (D336) records each bare or package-qualified call's resolved
   declaration (`SymbolTable.calleeSites`, a rendered DefPath keyed by
-  `methodCallSiteKey`) and passes it through `MiddleEndOptions.calleeSitesOut`;
+  `methodCallSiteKey`) and passes it through `MiddleEndOptions.calleeSitesOut`
+  (both replaced by the call-node table in D1731);
   MSIL binds such a call to it before any of its own tiers, which fixed two
   calls the tiers bound to a package-private function of another package.
   Specialised generic calls and `Type.f(x)` calls keep their site too, and
