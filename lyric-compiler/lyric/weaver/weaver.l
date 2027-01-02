@@ -3108,7 +3108,11 @@ func weaveItemsCore(
             val aspect = ordered[n - 1 - i]
             val isOutermost = (i == n - 1)
             val wrapperName = if isOutermost {
-              if readsCaller { callerName(fn.name) } else { fn.name }
+              if readsCaller {
+                callerName(fn.name)
+              } else {
+                fn.name
+              }
             } else {
               fn.name + "__aspect_" + aspect.name
             }

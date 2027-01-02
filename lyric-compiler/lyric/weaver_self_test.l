@@ -999,7 +999,8 @@ test "a computed default stays the aspect's literal, not an environment read" {
 }
 
 test "a refined field over a non-numeric base stays the aspect's literal" {
-  val src = "package P\n" + "aspect Limit {\n" + "  config { tuned: Char range 'a' ..= 'z' = 'b' }\n" + "  matches: name like \"d\"\n" +
+  val src = "package P\n" + "aspect Limit {\n" + "  config { tuned: Char range 'a' ..= 'z' = 'b' }\n" +
+    "  matches: name like \"d\"\n" +
     "  around(args) -> ret {\n" +
     "    val v = config.tuned\n" +
     "    ret = proceed(args)\n" +
@@ -1224,10 +1225,7 @@ test "call.caller gives the chain the position parameters and a forwarder" {
   assertTrue(not diagsHaveCode(wr.diagnostics, "A0043"), "no A0043 for call.caller")
   val entry = firstFunction(wr.file, "__lyric_at_g")
   assertEqualInt(entry.params.count, 4, "file, line, column and x")
-  assertTrue(
-    bodyMentionsPath(functionBody(entry), "__lyric_call_caller"),
-    "the prelude carries the caller local"
-  )
+  assertTrue(bodyMentionsPath(functionBody(entry), "__lyric_call_caller"), "the prelude carries the caller local")
   val forwarder = firstFunction(wr.file, "g")
   assertEqualInt(forwarder.params.count, 1, "the public name keeps its signature")
   assertTrue(bodyMentionsPath(functionBody(forwarder), "__lyric_at_g"), "the public name forwards to the entry")
