@@ -11048,10 +11048,11 @@ func emitHostValueToSliceMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in L
   insns.add(MCastclass(typeToken = spec))
 }
 
-// The element type of `t` when it is a slice of scalars or strings (a CLR array).
+// The element type of `t` when a host value entering it is copied into a CLR array: a scalar or `String`, or `object`,
+// the element of a slice of `T?`.
 func scalarSliceElemMsil(t: in MsilType): Option[MsilType] {
   match t {
-    case MArray(e) -> if sliceElemHasArrayTokenMsil(e) { Some(value = e) } else { None }
+    case MArray(e) -> if sliceElemHasArrayTokenMsil(e) or e == MObject { Some(value = e) } else { None }
     case _ -> None
   }
 }

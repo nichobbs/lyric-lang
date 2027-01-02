@@ -105,5 +105,14 @@ func countAndJoin(o: in String?): String {
 
 test "a slice of T? reads and copies as the object array it is (#9272)" {
   assertEqual(countAndJoin("a"), "2,a,a,1,4", "a present element")
-  assertEqual(countAndJoin(default()), "2,none,none,1,4", "a missing element")
+  val none: String? = default()
+  assertEqual(countAndJoin(none), "2,none,none,1,4", "a missing element")
+}
+
+@externTarget("System.Linq.Enumerable.ToList")
+func listedNullable(xs: in slice[String]): slice[String?] = ()
+
+test "a host List bound to a slice of T? is a real array (#9272)" {
+  val v = listedNullable(["a", "b"])
+  assertEqual(toString(v.length) + "," + (v[1] ?? "none"), "2,b", "read as an array")
 }
