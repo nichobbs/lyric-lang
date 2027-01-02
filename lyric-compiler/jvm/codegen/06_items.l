@@ -697,7 +697,6 @@ func declaredMethodTypes(headers: in JvmHeaders, h: in JvmHeaderType, m: in TMem
   }
 }
 
-
 // ─────────────────────────────────────────────────────────────────────────────
 // §10. Union lowering.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -5350,7 +5349,17 @@ pub func codegenPackageWithSigs(
     pi = pi + 1
   }
 
-  addTypeDeclClasses(headers, pkgName, implEntries, usedRuntimeHelpers, items, unsafeFieldLockNames, tir, tirEnv, closureAcc)
+  addTypeDeclClasses(
+    headers,
+    pkgName,
+    implEntries,
+    usedRuntimeHelpers,
+    items,
+    unsafeFieldLockNames,
+    tir,
+    tirEnv,
+    closureAcc
+  )
 
   var i = 0
   while i < file.items.count {
