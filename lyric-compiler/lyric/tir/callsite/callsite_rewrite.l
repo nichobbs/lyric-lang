@@ -39,6 +39,7 @@ record Entry {
 record ImplMethod {
   iface: SymbolId
   target: Ty
+  ifaceArgs: List[Ty]
 }
 
 // The compiled libraries of the build: their hidden functions by package, read from each one's interface once.
@@ -403,7 +404,7 @@ func rewriteCall(
           case None -> ()
         }
         match mapGet(impls, sym.id) {
-          case Some(found) -> return rewriteImplCall(c, it, ifaces, restored, implPres, found, sym, args, e)
+          case Some(found) -> return rewriteImplCall(c, it, ifaces, restored, implPres, found, sym, typeArgs, args, e)
           case None -> ()
         }
         val entry = match mapGet(entries, sym.id) {
@@ -422,10 +423,7 @@ func rewriteCall(
         rewrittenCall(c, e, stmts, Direct(sym = entry.body.sym, typeArgs = typeArgs), reads)
       }
       case Interface(iface, ifaceArgs, method, typeArgs) -> {
-        if ifaceArgs.count > 0 or typeArgs.count > 0 {
-          return e
-        }
-        rewriteIfaceCall(c, it, ifaces, restored, implPres, iface, method, callee, args, e)
+        rewriteIfaceCall(c, it, ifaces, restored, implPres, iface, ifaceArgs, method, typeArgs, callee, args, e)
       }
       case _ -> e
     }
@@ -449,7 +447,9 @@ func rewriteIfaceCall(
   restored: in Restored,
   implPres: in Map[String, List[SiteChecker]],
   iface: in SymbolId,
+  ifaceArgs: in List[Ty],
   method: in SymbolId,
+  typeArgs: in List[Ty],
   callee: in Callee,
   args: in List[TArg],
   e: in TExpr,
@@ -457,21 +457,30 @@ func rewriteIfaceCall(
   if args.count == 0 or not byRefPlacesStable(args) {
     return e
   }
+  // The arguments a generic interface's or method's entry is instantiated with. A compiled library's generic entry
+  // is not called.
+  val entryArgs: List[Ty] = newList()
+  for t in ifaceArgs {
+    entryArgs.add(t)
+  }
+  for t in typeArgs {
+    entryArgs.add(t)
+  }
   val inherited: Option[TSymEntry] = if packageOf(it, method) == c.pkg[0] {
     None
   } else {
-    match ifacePreFor(it, ifaces, iface, method, args) {
+    match ifacePreFor(it, ifaces, iface, method, args, entryArgs.count) {
       case Some(p) -> Some(value = p.sym)
-      case None -> restoredIfacePre(c, it, restored, iface, method, args)
+      case None -> if entryArgs.count > 0 { None } else { restoredIfacePre(c, it, restored, iface, method, args) }
     }
   }
   // The arguments the `impl`'s entry takes are the records themselves: each converted argument is bound at its own
   // type and converted again for the call.
-  val own = implEntryOfReceiver(c, it, implPres, iface, method, args)
+  val own = if entryArgs.count > 0 { None } else { implEntryOfReceiver(c, it, implPres, iface, method, args) }
   match own {
     case None -> match inherited {
       case Some(pre) -> {
-        val (stmts, reads) = checkedArgs(c, e, args, pre.sym, newList())
+        val (stmts, reads) = checkedArgs(c, e, args, pre.sym, entryArgs)
         addUsed(c, pre)
         rewrittenCall(c, e, stmts, callee, reads)
       }
@@ -838,6 +847,7 @@ func ifacePreFor(
   iface: in SymbolId,
   method: in SymbolId,
   args: in List[TArg],
+  typeArgCount: in Int,
 ): Option[SiteChecker] {
   val name = match simpleName(it, method) { case Some(n) -> n; case None -> return None }
   val candidates = match mapGet(ifaces, packageOf(it, method) + "::" + name) {
@@ -849,7 +859,7 @@ func ifacePreFor(
   }
   match args[0] {
     case TArgIn(value) -> match value.ty {
-      case TNamed(s, targs) -> if not symbolIdEq(s, iface) or targs.count > 0 { return None }
+      case TNamed(s, _) -> if not symbolIdEq(s, iface) { return None }
       case _ -> return None
     }
     case _ -> return None
@@ -862,8 +872,12 @@ func ifacePreFor(
     }
   }
   for cand in candidates {
-    if cand.fn.params.count != taken.count + 1 {
+    if cand.fn.params.count != taken.count + 1 or cand.fn.typeParams.count != typeArgCount {
       continue
+    }
+    // A generic entry's parameter types mention its type parameters, which the call's types do not compare with.
+    if typeArgCount > 0 {
+      return Some(value = cand)
     }
     var same = true
     var i = 1
@@ -942,7 +956,7 @@ func collectImplMethods(it: in DefPathInterner, pkgs: in List[PackageBuild]): Ma
   val res: Map[Int, ImplMethod] = newMap()
   for pb in pkgs {
     for d in pb.pkg.impls {
-      if d.typeParams.count > 0 or d.ifaceArgs.count > 0 {
+      if d.typeParams.count > 0 {
         continue
       }
       val local = match d.target {
@@ -951,7 +965,7 @@ func collectImplMethods(it: in DefPathInterner, pkgs: in List[PackageBuild]): Ma
       }
       if local {
         for m in d.members {
-          res[m.id] = ImplMethod(iface = d.iface, target = d.target)
+          res[m.id] = ImplMethod(iface = d.iface, target = d.target, ifaceArgs = d.ifaceArgs)
         }
       }
     }
@@ -984,6 +998,7 @@ func rewriteImplCall(
   implPres: in Map[String, List[SiteChecker]],
   info: in ImplMethod,
   method: in SymbolId,
+  typeArgs: in List[Ty],
   args: in List[TArg],
   e: in TExpr,
 ): TExpr {
@@ -997,19 +1012,28 @@ func rewriteImplCall(
   val name = match implMemberName(it, method) { case Some(n) -> n; case None -> return e }
   val upcasts: Map[Int, Bool] = newMap()
   upcasts.add(0, true)
-  val inherited = ifaceEntryFor(c, it, ifaces, restored, info, name, args, upcasts)
-  val own = implEntryFor(it, implPres, info, method, name, args)
-  val ifaceTy = TNamed(info.iface, newList())
+  // A generic interface's entry is instantiated with the `impl`'s interface arguments, then the method's.
+  val entryArgs: List[Ty] = newList()
+  for t in info.ifaceArgs {
+    entryArgs.add(t)
+  }
+  for t in typeArgs {
+    entryArgs.add(t)
+  }
+  val inherited = ifaceEntryFor(c, it, ifaces, restored, info, name, args, upcasts, entryArgs.count)
+  // A method with type parameters has no entry of its `impl`'s own.
+  val own = if typeArgs.count > 0 { None } else { implEntryFor(it, implPres, info, method, name, args) }
+  val ifaceTy = TNamed(info.iface, info.ifaceArgs)
   match inherited {
     case Some(pre) -> {
       val second = match own { case Some(p) -> Some(value = p.sym); case None -> None }
-      val (stmts, reads) = checkedArgs(c, e, args, pre.sym, newList(), upcasts, ifaceTy, second)
+      val (stmts, reads) = checkedArgs(c, e, args, pre.sym, entryArgs, upcasts, ifaceTy, second)
       addUsed(c, pre)
       match own {
         case Some(p) -> addUsed(c, p)
         case None -> ()
       }
-      rewrittenCall(c, e, stmts, Direct(sym = method, typeArgs = newList()), reads)
+      rewrittenCall(c, e, stmts, Direct(sym = method, typeArgs = typeArgs), reads)
     }
     case None -> match own {
       case Some(p) -> {
@@ -1033,14 +1057,19 @@ func ifaceEntryFor(
   name: in String,
   args: in List[TArg],
   upcasts: in Map[Int, Bool],
+  typeArgCount: in Int,
 ): Option[TSymEntry] {
   val ifaceName = match simpleName(it, info.iface) { case Some(n) -> n; case None -> return None }
   val ifacePkg = packageOf(it, info.iface)
   val ifaceTy = TNamed(info.iface, newList())
   val key = ifacePkg + "::" + ifaceName + "::" + name
   match mapGet(ifaces, key) {
-    case Some(candidates) -> implPreFor(candidates, info.target, ifaceTy, args, upcasts)
+    case Some(candidates) -> implPreFor(candidates, info.target, ifaceTy, args, upcasts, typeArgCount)
     case None -> {
+      // A compiled library's generic entry is not called.
+      if typeArgCount > 0 {
+        return None
+      }
       // A compiled library's entry is found by name and parameter count, with the parameter types taken from the
       // call, so an argument of the implementing type beside the receiver (a `Self` parameter or not) is not told apart.
       val params = match valueArgTys(args) { case Some(p) -> p; case None -> return None }
@@ -1087,6 +1116,14 @@ func implEntryFor(
   }
 }
 
+// Whether `a` and `b` are the same interface, whatever their type arguments.
+func sameIface(a: in Ty, b: in Ty): Bool {
+  match a {
+    case TNamed(x, _) -> match b { case TNamed(y, _) -> symbolIdEq(x, y); case _ -> false }
+    case _ -> false
+  }
+}
+
 // The entry among `candidates` taking `args`, an argument of the implementing type matching a parameter of the
 // interface's type; the positions to convert are added to `upcasts`.
 func implPreFor(
@@ -1095,8 +1132,12 @@ func implPreFor(
   ifaceTy: in Ty,
   args: in List[TArg],
   upcasts: in Map[Int, Bool],
+  typeArgCount: in Int = 0,
 ): Option[TSymEntry] {
   for cand in candidates {
+    if cand.fn.typeParams.count != typeArgCount {
+      continue
+    }
     var position = 0
     var same = true
     val converted: List[Int] = newList()
@@ -1109,9 +1150,10 @@ func implPreFor(
             same = false
           } else {
             val wanted = cand.fn.params[position].local.ty
-            if tyEq(value.ty, target) and tyEq(wanted, ifaceTy) {
+            if tyEq(value.ty, target) and (tyEq(wanted, ifaceTy) or (typeArgCount > 0 and sameIface(wanted, ifaceTy))) {
               converted.add(i)
-            } else if not tyEq(value.ty, wanted) {
+            } else if typeArgCount == 0 and not tyEq(value.ty, wanted) {
+              // A generic entry's parameter types mention its type parameters, which the call's types do not.
               same = false
             }
           }
