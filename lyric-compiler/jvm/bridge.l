@@ -1018,6 +1018,13 @@ func jvmBundleTirUnits(
       pair.add(erased[erased.count - 1])
     }
     val unit = mergeInstances(pair)
+    // The monomorphiser's output has no `configs` (`TPackage.types`): the unit takes them from the package it was given.
+    var configs = unit.pkg.configs
+    for pb in builds {
+      if pb.pkg.name == erased[i].pkg.name {
+        configs = pb.pkg.configs
+      }
+    }
     val unitNames: Map[Int, String] = newMap()
     for id in mapKeys(unit.names) {
       match mapGet(unit.names, id) {
@@ -1030,7 +1037,7 @@ func jvmBundleTirUnits(
       erased[i].pkg.name,
       TirLower.TirUnitInput(
         origins = origins,
-        pkg = unit.pkg,
+        pkg = unit.pkg.copy(configs = configs),
         names = unitNames,
         census = census,
         cases = unit.cases,

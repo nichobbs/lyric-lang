@@ -732,7 +732,7 @@ func checkClosed(
 // `Float`/`Double`-backed NAMED range subtype could be declared at all, on
 // EITHER backend, independent of `Jvm.Lowering.emitJvmDistinctBoundsToFail`'s
 // bytecode-level `Float` fix (06_items.l/lowering.l) ever running. This
-// mirrors `Jvm.Codegen.foldRangeBoundJvm`/`Msil.Codegen.foldRangeBound`'s
+// mirrors `Msil.Codegen.foldRangeBound`'s
 // existing literal+negation-only scope (no module-level float `val` lookup)
 // — deliberately narrow, since a distinct type's range bounds are meant to
 // be simple literal constants.
