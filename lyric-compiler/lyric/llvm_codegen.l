@@ -3081,6 +3081,31 @@ func registerHeapTypes(
   }
 }
 
+func isUnsignedUnderlying(underTy: in Tir.Ty): Bool {
+  match underTy {
+    case Tir.TPrim(k) -> match k {
+      case Tir.TPByte -> true
+      case Tir.TPUInt -> true
+      case Tir.TPULong -> true
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+// A range bound as the range-violation message prints it.  A `ULong` bound from 2^63 up is folded into its negative
+// two's-complement pattern; print the unsigned value it stands for.  Mirrors `Msil.Lowering.distinctBoundText`.
+func distinctBoundText(unsigned: in Bool, v: in Long): String {
+  if not unsigned or v >= 0i64 {
+    return toString(v)
+  }
+  // v + 2^64 = h + 2^63 with h = v + 2^63 in [0, 2^63); 2^63 is 922337203685477580 * 10 + 8.
+  val h = v + 9223372036854775807i64 + 1i64
+  val lowSum = h % 10i64 + 8i64
+  val q = h / 10i64 + 922337203685477580i64 + lowSum / 10i64
+  toString(q) + toString(lowSum % 10i64)
+}
+
 func registerDistinct(
   ctx: in Ctx, pkg: in String, dd: in DistinctTypeDecl, decl: in Tir.TTypeDecl, strict: in Bool
 ): Unit {
@@ -3201,7 +3226,9 @@ func registerDistinct(
                 boundsOk = true
                 lo = l
                 hi = if hiInclusive { h } else { h - 1i64 }
-                boundsText = "[" + toString(l) + ", " + toString(h) + (if hiInclusive { "]" } else { ")" })
+                val unsignedBounds = isUnsignedUnderlying(underTy)
+                boundsText = "[" + distinctBoundText(unsignedBounds, l) + ", " + distinctBoundText(unsignedBounds, h) +
+                  (if hiInclusive { "]" } else { ")" })
               }
               case None -> {
               }
@@ -3221,15 +3248,7 @@ func registerDistinct(
     case None -> {
     }
   }
-  val isUnsigned = match underTy {
-    case Tir.TPrim(k) -> match k {
-      case Tir.TPByte -> true
-      case Tir.TPUInt -> true
-      case Tir.TPULong -> true
-      case _ -> false
-    }
-    case _ -> false
-  }
+  val isUnsigned = isUnsignedUnderlying(underTy)
   val info = NDistinctInfo(
     irName = pkg + "." + dd.name,
     underlying = under,
