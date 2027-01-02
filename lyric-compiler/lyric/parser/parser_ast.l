@@ -1906,11 +1906,9 @@ pub func stdListRecvSiteKey(sp: in Span): String = "stdlist|" + spanKey(sp)
 /// right after the call, so an operator over the result sees the concrete type.
 pub func ifaceResultSiteKey(sp: in Span): String = "ifaceres|" + spanKey(sp)
 
-/// The key of a method call site in `SymbolTable.methodCallArities`: the
-/// span of its callee with any parentheses or explicit type arguments
-/// removed (`o.m`, or `m` for a bare call to a sibling method), and the
-/// method's name, so that every backend finds the entry from the callee it
-/// dispatches on (#7828).
+/// The key of a call site in `SymbolTable.calleeSites`: the span of its callee
+/// with any parentheses or explicit type arguments removed (`o.m`, or `m` for a
+/// bare call to a sibling method), and the method's name.
 pub func methodCallSiteKey(callee: in Expr): String {
   match callee.kind {
     case EParen(inner) -> methodCallSiteKey(inner)
