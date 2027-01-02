@@ -2803,7 +2803,8 @@ func addStdImport(imports: in List[ImportDecl], name: in String, span: in Span):
       asAlias = None,
       isPubUse = false,
       isExtern = false,
-      span = span
+      span = span,
+      isInjected = true
     )
   )
   result

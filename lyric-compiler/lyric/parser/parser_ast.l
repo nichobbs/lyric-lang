@@ -1187,6 +1187,9 @@ pub record ImportDecl {
   isPubUse: Bool
   isExtern: Bool
   span: Span
+  /// Added by the compiler for code it synthesises (`Lyric.Weaver.injectWeaveImports`), not written in the source.
+  /// It names what any other import names, but is not reported when no package provides it (T0279).
+  isInjected: Bool = false
 }
 
 pub record PackageDecl {

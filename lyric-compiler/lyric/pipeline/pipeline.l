@@ -4100,7 +4100,7 @@ func pipeWithUnknownImports(
   for imp in writtenImports(file) {
     val target = modulePathJoin(imp.path.segments)
     val unjudged = not haveStdlib and Str.startsWith(target, "Std.")
-    if not imp.isExtern and not unjudged and not known.containsKey(target) {
+    if not imp.isExtern and not imp.isInjected and not unjudged and not known.containsKey(target) {
       all.add(
         errorDiagnostic(
           unknownImportCode,

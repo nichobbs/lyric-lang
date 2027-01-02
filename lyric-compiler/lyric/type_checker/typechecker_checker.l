@@ -6167,17 +6167,6 @@ func configLiteralFitsType(lit: in Literal, tyName: in String): Bool {
   }
 }
 
-// Well-formedness check for a `config` block.  v1 enforces:
-//   * Field type is one of Bool / Int / Long / Float / Double / String, or a
-//     range of Int / Long / Float / Double with literal, non-empty bounds
-//     (G0009, #7229); enums and lists are deferred.
-//   * Field default, when present, is a literal of the declared type,
-//     optionally negated for numeric fields, and inside the field's range
-//     when it has one (G0010).
-//   * Field names are unique within the block (G0013).
-// The MSIL config lowering relies on these guarantees: an unchecked field
-// type silently zero-fills the default path and emits invalid IL on the
-// env-parse path (#2993).
 // T0284: the weave names an aspect's `config` block `__aspect_<Name>` and reads it from `LYRIC_ASPECT_*` variables,
 // so a block of the user's own with that prefix would silently read variables it does not name.
 func checkReservedConfigName(diag: in List[Diagnostic], cd: in ConfigDecl, annotations: in List[Annotation]): Unit {
@@ -6199,6 +6188,17 @@ func checkReservedConfigName(diag: in List[Diagnostic], cd: in ConfigDecl, annot
   )
 }
 
+// Well-formedness check for a `config` block.  v1 enforces:
+//   * Field type is one of Bool / Int / Long / Float / Double / String, or a
+//     range of Int / Long / Float / Double with literal, non-empty bounds
+//     (G0009, #7229); enums and lists are deferred.
+//   * Field default, when present, is a literal of the declared type,
+//     optionally negated for numeric fields, and inside the field's range
+//     when it has one (G0010).
+//   * Field names are unique within the block (G0013).
+// The MSIL config lowering relies on these guarantees: an unchecked field
+// type silently zero-fills the default path and emits invalid IL on the
+// env-parse path (#2993).
 func checkConfigBlock(diag: in List[Diagnostic], cd: in ConfigDecl): Unit {
   val seen: List[String] = newList()
   var i = 0
