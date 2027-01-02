@@ -795,13 +795,13 @@ echo "map_unit: a Map[_, Unit] stores and reads Unit values"
 check_fixture never_return "3 of 3" 'true\ntrue\n2\nexit 0\n'
 # A refined `inout` parameter, an annotated generic record at a range-typed instance (`BoxV[Int range 0 ..= 3]`) with a compound assignment to its field, and a `for` over range-typed bounds lower from TIR (docs/70 phase 4c part 30, D1470); the last call leaves the range.
 check_fixture refined_shapes "6 of 6" '3\n3\n11\nexit 134\n'
-# An integer literal initialising an annotated `Long` module value is pushed at the value's width.  Strict only: the AST lowering registers it at `Int`
-# and prints 3 for the sum, so the program is built from the typed IR alone and run.
+# An integer literal initialising an annotated `Long` module value reads at the value's width.  The value has its own initialiser method beside
+# `main`, which writes the static field (#8894).
 LYRIC_MSIL_VIA_TIR=1 \
   build_reporting "$work/mvl.census.txt" --target dotnet scripts/ci/msil-via-tir/module_val_long.l -o "$work/mvl.dll"
 cat "$work/mvl.census.txt"
-grep -q "^msil via-TIR: 1 of 1 functions lowered from TIR" "$work/mvl.census.txt" || {
-  echo "::error::module_val_long: expected 1 of 1 functions lowered from TIR"
+grep -q "^msil via-TIR: 2 of 2 functions lowered from TIR" "$work/mvl.census.txt" || {
+  echo "::error::module_val_long: expected 2 of 2 functions lowered from TIR"
   exit 1
 }
 dotnet exec "$work/mvl.dll" > "$work/mvl.out"

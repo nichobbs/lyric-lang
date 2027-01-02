@@ -1,5 +1,5 @@
-//! module_val_long.l - an integer literal that initialises an annotated `Long` module value is pushed at the value's width (docs/70 phase 4c part 27,
-//! D1454).  Strict only: the AST lowering registers the literal at `Int` and reads the value as one (it prints 3 for the sum below).
+//! module_val_long.l - an integer literal that initialises an annotated `Long` module value reads at the value's width (docs/70 phase 4c part 27,
+//! D1454).
 package ModuleValLongViaTirMsil
 
 val (small, big): (Int, Long) = (1, 2)
