@@ -245,9 +245,9 @@ pub func goalsForFileInScope(
   }
 
   // Unions and enums come first: a record's field may name one.
-  registerCaseDatatypes(modelFile, distinctMap, sharedSymbols)
-
   val fieldInfosMap: Map[String, SortInfo] = newMap()
+  registerCaseDatatypes(modelFile, distinctMap, sharedSymbols, fieldInfosMap)
+
   val recordDefaultsMap: Map[String, List[Option[Expr]]] = newMap()
   val recordNames: List[String] = newList()
 
@@ -618,7 +618,9 @@ func registerRecordMethodCallees(
 }
 
 // The names by which `file` may write an imported union or enum: its package, or the import's alias, before it.
-func addQualifiedCaseTypes(file: in SourceFile, imported: in List[ImportedRecord], valueTypes: in Map[String, Bool]): Unit {
+func addQualifiedCaseTypes(
+  file: in SourceFile, imported: in List[ImportedRecord], valueTypes: in Map[String, Bool]
+): Unit {
   for r in imported {
     match r.item.kind {
       case IUnion(_) | IEnum(_) -> {
