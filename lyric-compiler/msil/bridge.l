@@ -1027,7 +1027,8 @@ func ifaceFunctionNameMsil(iface: in Iface, d: in IfDecl): Option[String] {
   if d.path.segments.count == 1 {
     return match d.kind { case IfKFunc -> Some(value = segmentName(d.path.segments[0])); case _ -> None }
   }
-  if d.path.segments.count != 2 or not d.attrs.carried or d.attrs.inBody {
+  // A dot-named function's hidden position entry (`T.__lyric_at_m`) is called by consumers though nothing carries it.
+  if d.path.segments.count != 2 or not (d.attrs.carried or ifVisCode(d.vis) == ifVisCode(IfHidden)) or d.attrs.inBody {
     return None
   }
   match d.kind {
