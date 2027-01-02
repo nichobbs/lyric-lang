@@ -229,3 +229,21 @@ test "a type that arrives through another package renders like any union" {
     }
   }
 }
+
+// #8652: a bare case with no expected type is a value of its enum.
+test "enum: a bare case with no expected type renders by name" {
+  assertEqual(toString(Green), "Green", "bare case")
+  val c = Red
+  assertEqual("" + c, "Red", "bare case bound by val")
+}
+
+test "fixed array: [a, b]" {
+  val xs: array[3, Int] = [1, 2, 3]
+  assertEqual(toString(xs), "[1, 2, 3]", "ints")
+  val ps: array[2, P] = [P(x = 1, y = 2), P(x = 3, y = 4)]
+  assertEqual("${ps}", "[P(x = 1, y = 2), P(x = 3, y = 4)]", "records")
+  val grid: array[2, array[2, Int]] = [[1, 2], [3, 4]]
+  assertEqual(toString(grid), "[[1, 2], [3, 4]]", "nested")
+  assertEqual(toString(Box(v = xs)), "Box(v = [1, 2, 3])", "record field")
+  assertEqual(showIt(xs), "[1, 2, 3]", "through a type parameter")
+}
