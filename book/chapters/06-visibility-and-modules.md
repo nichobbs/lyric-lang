@@ -24,6 +24,7 @@ The compiler builds such a package from each file's own parse, so each file has 
 
 - Every file parses by itself, and its errors are reported against that file's path and line.
 - Every file declares the package its manifest entry names. A file that declares another package is `B0013`, even when it is the package's only file; a file with no `package` line is `P0020`. A file holding only comments adds nothing. (A single file you build on its own is named by its own `package` declaration.)
+- An `import` of a package nothing provides for the target (a misspelling, a missing dependency) is `T0279` at that line.
 - Imports belong to the file that writes them. A file sees the names its own imports bring in, plus every declaration of its package; an alias or a renamed import applies to its own file. If a file uses a name that only a sibling file imports, the build fails with `T0219`, naming the sibling and the import to copy:
 
   ```

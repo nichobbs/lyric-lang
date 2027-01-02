@@ -4079,6 +4079,46 @@ pub func applyCheckedRefs(file: in SourceFile, tbl: in SymbolTable): SourceFile 
   )
 }
 
+val unknownImportCode: String = "T0279"
+
+// `diags` with an error for each `import` of a Lyric package that no source, dependency or standard library provides
+// (#10633).  `import extern` names a host type and is the host metadata's to check.  A build with no standard library
+// at all (a bridge called without its sources) has nothing to judge a `Std.*` import against.
+func pipeWithUnknownImports(
+  diags: in List[Diagnostic], file: in SourceFile, importedPkgs: in List[ImportedPackage]
+): List[Diagnostic] {
+  val own = modulePathJoin(file.packageDecl.path.segments)
+  val known: Map[String, Bool] = newMap()
+  known.add(own, true)
+  var haveStdlib = false
+  for ip in importedPkgs {
+    if ip.stdlib {
+      haveStdlib = true
+    }
+    if not known.containsKey(ip.name) {
+      known.add(ip.name, true)
+    }
+  }
+  val all: List[Diagnostic] = newList()
+  for d in diags {
+    all.add(d)
+  }
+  for imp in writtenImports(file) {
+    val target = modulePathJoin(imp.path.segments)
+    val unjudged = not haveStdlib and Str.startsWith(target, "Std.")
+    if not imp.isExtern and not unjudged and not known.containsKey(target) {
+      all.add(
+        errorDiagnostic(
+          unknownImportCode,
+          "unknown package '" + target + "': no source, dependency or standard library module provides it",
+          imp.span
+        )
+      )
+    }
+  }
+  all
+}
+
 /// The front of `pipeCheckAndMono`: everything up to and including the mode
 /// check, with its diagnostics sent to `sink`.  None after an error.
 /// `lyric prove` runs exactly this, so it rejects what a build rejects up to
@@ -4130,7 +4170,10 @@ pub func pipeCheckFront(
     tcRes0
   }
   // Every later pass reads the paths as the checker expanded them (docs/70 §4.4).
-  val tcRes = tcResRaw.copy(file = applyCheckedRefs(tcResRaw.file, tcResRaw.symbols))
+  val tcRes = tcResRaw.copy(
+    file = applyCheckedRefs(tcResRaw.file, tcResRaw.symbols),
+    diagnostics = pipeWithUnknownImports(tcResRaw.diagnostics, file0, importedPkgs)
+  )
   if verifyIr and errorCount(tcRes.diagnostics) == 0 {
     pipeReportTirCensus(opts.pkgLabel, file0, tcRes, opts.depDefaults)
   }
@@ -4232,7 +4275,7 @@ pub func pipeCheckFront(
     val advisory: List[Diagnostic] = newList()
     val gatingAdvisoryDiags: List[Diagnostic] = newList()
     for d in tcRes.diagnostics {
-      if d.code == "T0080" or d.code == "T0144" {
+      if d.code == "T0080" or d.code == "T0144" or d.code == unknownImportCode {
         gatingAdvisoryDiags.add(d)
       } else {
         advisory.add(d)
