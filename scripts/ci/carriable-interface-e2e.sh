@@ -213,7 +213,18 @@ package WhereLib
 import Std.Core
 
 aspect Where {
-  matches: name in { whereFrom, whereOf, Box.tell }
+  matches: name in { whereFrom, whereOf }
+  around(args) -> ret {
+    ret = match call.caller {
+      case Some(at) -> at.file + ":" + toString(at.line)
+      case None -> proceed(args)
+    }
+  }
+}
+
+// `name in` takes no dotted names, so the dot-named function has an aspect of its own.
+aspect WhereBox {
+  matches: name like "Box.*"
   around(args) -> ret {
     ret = match call.caller {
       case Some(at) -> at.file + ":" + toString(at.line)
