@@ -21,7 +21,7 @@ import Lyric.Iface
 /// translation of a construct, a decision procedure, a hash input.  A `Proven` recorded at another
 /// version is not trusted (D1188), so a compiler upgrade never reads an older proof as current.
 pub func verifierVersion(): String {
-  "lyric-verifier/4"
+  "lyric-verifier/5"
 }
 
 /// `proof` as this compiler's verifier reads it: a `Proven` recorded by another version is not a proof.
