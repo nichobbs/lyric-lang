@@ -12734,37 +12734,51 @@ test "== on a union, tuple or option that holds an array is built element by ele
 // parameter count of the overload it resolved to, so every backend binds the
 // same overload; an overload taking exactly the written arguments wins over
 // one that fills the rest from defaults, as for a free function.
-func recordedArities(cr: in CheckResult): List[Int] {
-  val acc: List[Int] = newList()
-  for k in mapKeys(cr.symbols.methodCallArities) {
-    match mapGet(cr.symbols.methodCallArities, k) {
-      case Some(n) -> acc.add(n)
+// The DefPath key of the declaration each call resolved to (`Pkg::name(params)`, receiver included),
+// which the typed IR binds the call to.
+func calleeKeys(cr: in CheckResult): List[String] {
+  val acc: List[String] = newList()
+  for node in mapKeys(cr.symbols.calleeByNode) {
+    match mapGet(cr.symbols.calleeByNode, node) {
+      case Some(id) -> match defPathKeyOf(cr.symbols.interner, id) {
+        case Some(k) -> acc.add(k)
+        case None -> ()
+      }
       case None -> ()
     }
   }
   acc
 }
 
-test "a method call omitting a default records the resolved overload's arity (#7828)" {
+// The number of callees taking `n` parameters, receiver included.
+func calleesTaking(cr: in CheckResult, n: in Int): Int {
+  var count = 0
+  for k in calleeKeys(cr) {
+    if defPathParamCount(k) == n {
+      count = count + 1
+    }
+  }
+  count
+}
+
+test "a method call omitting a default records the resolved overload (#7828)" {
   val exactSrc = "package P\nrecord O {\n  n: Int\n  func m(self: in O, x: in Int, y: in Int = 2): Int { x + y }\n" +
     "  func m(self: in O, x: in Int): Int { x }\n}\nfunc g(o: in O): Int { o.m(1) }\n"
   val exact = parseCheck(exactSrc)
   assertEqualInt(diagCount(exact), 0, "clean: " + diagCodesOf(exact))
-  assertEqualInt(recordedArities(exact).count, 0, "o.m(1) resolves to m(x), which takes exactly the written argument")
+  assertEqualInt(calleesTaking(exact, 2), 1, "o.m(1) resolves to m(x), which takes exactly the written argument")
+  assertEqualInt(calleesTaking(exact, 3), 0, "not to m(x, y)")
   val typedSrc = "package P\nrecord O {\n  n: Int\n  func m(self: in O, x: in String): Int { 0 }\n" +
     "  func m(self: in O, x: in Int, y: in Int = 2): Int { x + y }\n" +
     "  func viaSibling(self: in O): Int { m(1) }\n}\nfunc g(o: in O): Int { o.m(1) }\n"
   val typed = parseCheck(typedSrc)
   assertEqualInt(diagCount(typed), 0, "clean: " + diagCodesOf(typed))
-  val ar = recordedArities(typed)
-  assertEqualInt(ar.count, 2, "o.m(1) and the bare m(1) both resolve past m(x: String)")
-  assertEqualInt(ar[0], 2, "the resolved overload takes two parameters")
-  assertEqualInt(ar[1], 2, "the resolved overload takes two parameters")
+  assertEqualInt(calleesTaking(typed, 3), 2, "o.m(1) and the bare m(1) both resolve past m(x: String)")
 }
 
-// #8098: a call resolved to a dot-named function records it as such
-// (`-1 - count`), so no backend binds the receiver type's same-named method
-// instead, whether or not the call leaves out a default.
+// #8098: a call resolved to a dot-named function binds that function, not the
+// receiver type's same-named method, whether or not the call leaves out a
+// default.
 test "a method call resolved to a dot-named function records it (#8098)" {
   val src = "package P\nrecord O {\n  n: Int\n  func m(self: in O, x: in Int): Int { x }\n}\n" +
     "func O.m(o: in O, x: in Int, y: in Int): Int { x + y }\n" +
@@ -12773,10 +12787,13 @@ test "a method call resolved to a dot-named function records it (#8098)" {
     "func g(o: in O, e: in E): Int { o.m(1) + o.m(1, 2) + e.m(1) + e.m(1, 5) }\n"
   val cr = parseCheck(src)
   assertEqualInt(diagCount(cr), 0, "clean: " + diagCodesOf(cr))
-  val ar = recordedArities(cr)
-  assertEqualInt(ar.count, 2, "o.m(1, 2) and e.m(1) resolve to the dot-named functions")
-  assertTrue(ar.contains(-3), "o.m(1, 2): the dot-named O.m taking two")
-  assertTrue(ar.contains(-2), "e.m(1): the dot-named E.m taking one, not E's own m(x, y = 2)")
+  var dotNamed = 0
+  for k in calleeKeys(cr) {
+    if Str.contains(k, "O.m(") or Str.contains(k, "E.m(") {
+      dotNamed = dotNamed + 1
+    }
+  }
+  assertEqualInt(dotNamed, 2, "o.m(1, 2) and e.m(1) resolve to the dot-named functions")
 }
 
 // #7828: an impl method whose default differs from the interface member's,

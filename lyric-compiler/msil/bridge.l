@@ -1334,21 +1334,6 @@ func seedResultTypeRefs(cctx: in CodegenCtx): Unit {
   }
 }
 
-// Make `sites` (one package's `MiddleEndOptions.calleeSitesOut`) the resolved
-// callees the next `codegenMPackage` call binds calls by.  Source spans only
-// mean something within the package they were recorded for (D336).
-func useCalleeSitesMsil(cctx: in CodegenCtx, sites: in Map[String, String]): Unit {
-  for k in mapKeys(cctx.calleeSites) {
-    cctx.calleeSites.remove(k)
-  }
-  for k in mapKeys(sites) {
-    match mapGet(sites, k) {
-      case Some(dp) -> cctx.calleeSites.add(k, dp)
-      case None -> ()
-    }
-  }
-}
-
 // #4898: prints any `cctx.diagnostics` accumulated by `codegenMPackage`
 // (F0021–F0027, F0034 — external interface conformance, try-catch-as-expression
 // Unit/value mismatch, typed-delegate non-literal arguments, and hint-less
@@ -1481,7 +1466,6 @@ pub func compileToMsilWithVersion(
   val noSingleFileFiles: List[String] = newList()
   // #7198: MSIL's async lowering genuinely suspends (Phase B state
   // machine), so F0045's protected-region hazard applies on this target.
-  val singleFileCalleeSites: Map[String, String] = newMap()
   val singleFileRangeSubjects: Map[String, String] = newMap()
   val singleFileIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
   // Collect this file's OWN `pub aspect` templates before the weave (#4600),
@@ -1521,8 +1505,6 @@ pub func compileToMsilWithVersion(
     contractsEnabled = contractsEnabled,
     checkedSourceOut = newList(),
     memberRecvClassesOut = newMap(),
-    methodCallAritiesOut = newMap(),
-    calleeSitesOut = singleFileCalleeSites,
     rangeSubjectsOut = singleFileRangeSubjects,
     genericItemsOut = newList(),
     foreignValueRecordsOut = newList(),
@@ -1698,7 +1680,6 @@ pub func compileToMsilWithVersion(
   // Pre-scan the AST to assign deterministic MethodDef / FieldDef tokens for
   // same-package types and functions.  The async pre-scan inside it types the
   // awaited calls by the checker's resolved callees, so they are set first.
-  useCalleeSitesMsil(cctx, singleFileCalleeSites)
   addPackageTokens(cctx, liftedFile, pkgName)
 
   // Walk the AST and produce the MSIL package IR.  #6449/#6459: a codegen
@@ -2165,7 +2146,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     areck = areck + 1
   }
   val perPkgFiles: List[SourceFile] = newList()
-  val perPkgCalleeSites: List[Map[String, String]] = newList()
   val perPkgIface: List[List[IfaceBuild.IfaceOutcome]] = newList()
   val perPkgTir: List[List[TirBuild.PackageBuild]] = newList()
   val perPkgRange: List[Map[String, String]] = newList()
@@ -2268,7 +2248,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     // parse-phase diagnostic for the same single-file project package
     // does, instead of falling back to the bare package name.
     // #7198: see the other `MiddleEndOptions` construction site in this file.
-    val projCalleeSites: Map[String, String] = newMap()
     val projRangeSubjects: Map[String, String] = newMap()
     val projIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
     val projTirOut: List[TirBuild.PackageBuild] = newList()
@@ -2286,8 +2265,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       contractsEnabled = contractsEnabled,
       checkedSourceOut = newList(),
       memberRecvClassesOut = newMap(),
-      methodCallAritiesOut = newMap(),
-      calleeSitesOut = projCalleeSites,
       rangeSubjectsOut = projRangeSubjects,
       genericItemsOut = newList(),
       foreignValueRecordsOut = newList(),
@@ -2313,7 +2290,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     }
 
     perPkgFiles.add(monoFile)
-    perPkgCalleeSites.add(projCalleeSites)
     perPkgIface.add(projIfaceOut)
     perPkgTir.add(projTirOut)
     perPkgRange.add(projRangeSubjects)
@@ -2323,7 +2299,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     ti = ti + 1
   }
   restoreManifestOrder(perPkgFiles, checkOrder)
-  restoreManifestOrder(perPkgCalleeSites, checkOrder)
   restoreManifestOrder(perPkgIface, checkOrder)
   restoreManifestOrder(perPkgTir, checkOrder)
   restoreManifestOrder(perPkgRange, checkOrder)
@@ -2633,7 +2608,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val declaredPkgName = segmentsToString(lifted.packageDecl.path.segments)
     // The package's resolved callees, for the default expressions its
     // functions register (`qualifyDefaultCalleesMsil`).
-    useCalleeSitesMsil(cctx, perPkgCalleeSites[li])
     addPackageTokens(cctx, lifted, declaredPkgName)
     // #6866, D-progress-941: per-package annotation metadata
     // (`Lyric.AnnotationMeta.<Pkg>`).
@@ -2684,7 +2658,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   }
   var ci = 0
   while ci < liftedFiles.count {
-    useCalleeSitesMsil(cctx, perPkgCalleeSites[ci])
     val tirPkgName = segmentsToString(liftedFiles[ci].packageDecl.path.segments)
     val tirCensus = match mapGet(projTirBundle.censuses, tirPkgName) {
       case Some(cs) -> cs
@@ -3148,7 +3121,6 @@ func checkOptions(
     contractsEnabled = true,
     checkedSourceOut = newList(),
     memberRecvClassesOut = newMap(),
-    methodCallAritiesOut = newMap(),
     genericItemsOut = newList(),
     foreignValueRecordsOut = newList(),
     ioForbiddenReason = ioForbiddenReason,

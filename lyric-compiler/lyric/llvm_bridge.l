@@ -3343,7 +3343,6 @@ func nativeMiddleEndOptions(
     contractsEnabled = contractsEnabled,
     checkedSourceOut = checkedOut,
     memberRecvClassesOut = recvClassesOut,
-    methodCallAritiesOut = newMap(),
     calleeSitesOut = calleesOut,
     rangeSubjectsOut = rangeSubjectsOut,
     genericItemsOut = genericItemsOut,

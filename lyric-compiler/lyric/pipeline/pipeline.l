@@ -198,12 +198,6 @@ pub record MiddleEndOptions {
   /// receiver it sees as `Object` with it (#7378).  Backends that keep
   /// generic types pass a map and ignore it.
   memberRecvClassesOut: Map[String, String]
-  /// Receives the type checker's `methodCallArities` for the file (callee
-  /// `methodCallSiteKey` -> the resolved method's parameter count, for each
-  /// method call that leaves out a defaulted argument).  Every backend looks
-  /// a method's overloads up by this count, so the call binds to the
-  /// overload the checker resolved (#7828).
-  methodCallAritiesOut: Map[String, Int]
   /// Receives the type checker's `calleeSites` for the file (D336): the
   /// function each bare or package-qualified call resolved to, as a rendered
   /// DefPath, keyed by `Lyric.Parser.methodCallSiteKey` of its callee.  A backend
@@ -4382,12 +4376,6 @@ pub func pipeCheckFront(
           opts.memberRecvClassesOut.add(rk, cls)
         }
       }
-      case None -> ()
-    }
-  }
-  for ak in mapKeys(tcRes.symbols.methodCallArities) {
-    match mapGet(tcRes.symbols.methodCallArities, ak) {
-      case Some(n) -> if not opts.methodCallAritiesOut.containsKey(ak) { opts.methodCallAritiesOut.add(ak, n) }
       case None -> ()
     }
   }

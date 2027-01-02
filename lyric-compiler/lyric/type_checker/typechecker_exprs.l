@@ -18699,7 +18699,6 @@ func recordExplicitTypeArgCall(
     case _ -> return
   }
   val sig = match findDirectSig(sc, tbl, sigs, inner, args, argTypes) { case Some(s) -> s; case None -> return }
-  recordMethodCallArity(tbl, inner, args.count, sig.params.count, false)
   // The type arguments the call gives are the call's instantiation (`genericArgsByNode`,
   // read by the TIR builder): recording them keeps a call whose result does not mention
   // a type parameter (`isNone[Int](x)`) from losing it.
@@ -19139,9 +19138,6 @@ func recordBodyMethodCallRewrite(
     fn.nodeId,
     ByRefDotCall(name = member, receiverFirst = false, originPkg = "", asMethod = true)
   )
-  val recvExpr = callArgExpr(args[0])
-  val asMember = Expr(kind = EMember(receiver = recvExpr, memberName = member), span = fn.span)
-  recordMethodCallArity(tbl, asMember, args.count - 1, sig.params.count - 1, false)
 }
 
 // Record the call of the dot-named function `name` (`fullSig`, receiver
@@ -21967,17 +21963,6 @@ func inferExprCore(
       }
       match directSig {
         case Some(sig) -> {
-          match fn.kind {
-            case EPath(_) -> recordMethodCallArity(tbl, fn, args.count, sig.params.count, false)
-            // `Type.f(x, ...)`: a dot-named function called through its type.
-            // The MSIL lowering rebuilds the callee as a path over the
-            // receiver's span, so it is recorded there too.
-            case EMember(callRecv, callMember) -> {
-              recordMethodCallArity(tbl, fn, args.count, sig.params.count, false)
-              recordCalleeArityAt(tbl, recordCopySiteKey(callRecv.span) + ":" + callMember, args.count, sig.params.count)
-            }
-            case _ -> ()
-          }
           recordGeneratorCallSite(tbl, e.nodeId, sig.isGenerator)
           recordAsyncCallSite(tbl, e.nodeId, sig.isAsync and not sig.isGenerator)
           recordEffectCallSite(tbl, e, sig, fn)
@@ -22141,12 +22126,6 @@ func inferExprCore(
                 }
                 case None -> match methodPick {
                   case Some(mp) -> {
-                    val pickedDotNamed = match mp.fullSig { case Some(_) -> true; case None -> false }
-                    // A plain function called by method syntax is rewritten into a call of it with the receiver first
-                    // (`recordDotCallRewrite`), whose argument count is the call's own: no target code to record.
-                    if not mp.plain {
-                      recordMethodCallArity(tbl, fn, args.count, mp.sig.params.count, pickedDotNamed)
-                    }
                     recordGeneratorCallSite(tbl, e.nodeId, mp.sig.isGenerator)
                     recordAsyncCallSite(tbl, e.nodeId, mp.sig.isAsync and not mp.sig.isGenerator)
                     recordEffectCallSite(tbl, e, mp.sig, fn)
@@ -24610,33 +24589,6 @@ func checkContractCallPure(
       span
     )
   )
-}
-
-// Record the callee a method call resolved to when the backends could not
-// find it from the call alone (`SymbolTable.methodCallArities`): its
-// parameter count when the call leaves out a defaulted argument (#7828), and
-// that it is a dot-named function rather than the type's own method (#8098).
-// A call inferred again replaces what an earlier inference recorded.
-func recordMethodCallArity(
-  tbl: in SymbolTable, callee: in Expr, written: in Int, resolved: in Int, dotNamed: in Bool
-): Unit {
-  val key = methodCallSiteKey(callee)
-  if tbl.methodCallArities.containsKey(key) {
-    tbl.methodCallArities.remove(key)
-  }
-  if resolved != written or dotNamed {
-    tbl.methodCallArities.add(key, methodCallTargetCode(MethodCallTarget(dotNamed = dotNamed, arity = resolved)))
-  }
-}
-
-// `recordMethodCallArity` under an explicit site key.
-func recordCalleeArityAt(tbl: in SymbolTable, key: in String, written: in Int, resolved: in Int): Unit {
-  if tbl.methodCallArities.containsKey(key) {
-    tbl.methodCallArities.remove(key)
-  }
-  if resolved != written {
-    tbl.methodCallArities.add(key, resolved)
-  }
 }
 
 // A call's arguments pair with its parameters by name, then positionally

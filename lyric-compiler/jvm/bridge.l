@@ -600,7 +600,6 @@ func jvmMiddleEndOptions(
     contractsEnabled = contractsEnabled,
     checkedSourceOut = checkedOut,
     memberRecvClassesOut = newMap(),
-    methodCallAritiesOut = newMap(),
     calleeSitesOut = newMap(),
     rangeSubjectsOut = rangeSubjectsOut,
     genericItemsOut = newList(),
