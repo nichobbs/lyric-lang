@@ -86,7 +86,8 @@ func caseTypeOfItem(it: in Item): Option[CaseType] {
   }
 }
 
-// A payload sort a datatype may hold: its equality in the solver is the runtime's.
+// A payload sort a datatype may hold: its equality in the solver is the runtime's.  An instantiation of another
+// declared datatype, `Option` or `Result` is one when its type arguments are.
 func casePayloadSort(s: in Sort, declared: in Map[String, Bool]): Bool {
   match s {
     case SBool -> true
@@ -95,7 +96,17 @@ func casePayloadSort(s: in Sort, declared: in Map[String, Bool]): Bool {
     // `==` on a datatype holding a float stays unmodelled (`equalityModelledSort`).
     case SFloat64 -> true
     case SString -> true
-    case SDatatype(n, args) -> args.count == 0 and declared.containsKey(n)
+    case SDatatype(n, args) -> {
+      if not (isOptionSort(s) or isResultSort(s) or declared.containsKey(n)) {
+        return false
+      }
+      for a in args {
+        if not casePayloadSort(a, declared) {
+          return false
+        }
+      }
+      true
+    }
     case _ -> false
   }
 }
@@ -108,7 +119,9 @@ func caseTypeNameFree(name: in String): Bool {
 
 // Declares a datatype in `symbols` for each union and enum of `file` whose payloads allow it.  A payload may
 // be a value record: one the verifier declares as a datatype (`registerRecordDatatype`) and no code can change
-// in place.  A union may hold itself when a case of it does not; a cycle through another type is not declared.
+// in place, or an instantiation of a generic union or value record.  A union may hold itself, with its own type
+// parameters in order, when a case of it does not; the solver rejects any other cycle (a type nested through
+// another, or a different instantiation of itself), so none is declared.
 func registerCaseDatatypes(file: in SourceFile, distincts: in Map[String, TypeExpr], symbols: in List[SymbolDecl]): Unit {
   val declared: Map[String, Bool] = newMap()
   val candidates: List[CaseType] = newList()
@@ -146,7 +159,7 @@ func registerCaseDatatypes(file: in SourceFile, distincts: in Map[String, TypeEx
       if declared.containsKey(r.name) or notValue.containsKey(r.name) {
         continue
       }
-      if allPayloadSorts(recordFieldTypes(r), distincts, declared) {
+      if recordPayloadsAllowed(r, distincts, declared) {
         declared.add(r.name, true)
         grew = true
       }
@@ -154,26 +167,41 @@ func registerCaseDatatypes(file: in SourceFile, distincts: in Map[String, TypeEx
   }
 }
 
-func allPayloadSorts(
-  types: in List[TypeExpr], distincts: in Map[String, TypeExpr], declared: in Map[String, Bool]
-): Bool {
-  for te in types {
-    if not casePayloadSort(sortOfTypeExprWith(distincts, te).sort, declared) {
+// Whether every field of `d` may be a payload, a generic record's sort parameters among them.  A generic record
+// whose fields name it is no datatype (`recordFieldsNameRecord`).
+func recordPayloadsAllowed(d: in RecordDecl, distincts: in Map[String, TypeExpr], declared: in Map[String, Bool]): Bool {
+  val typeParams = genericTypeParamNames(d.generics)
+  if typeParams.count > 0 and recordFieldsNameRecord(d, typeParams, distincts) {
+    return false
+  }
+  val withParams: Map[String, Bool] = newMap()
+  for k in mapKeys(declared) {
+    withParams.add(k, true)
+  }
+  for tp in typeParams {
+    withParams.add(tp, true)
+  }
+  for te in recordFieldTypes(d) {
+    if not casePayloadSort(sortOfTypeExprIn(distincts, typeParams, te).sort, withParams) {
       return false
     }
   }
   true
 }
 
-// Adds `d` to `records` when it is a non-generic record with no `var` field; a name any declaration of
-// which is not one is left in `notValue`.
+// Adds `d` to `records` when it is a record with no `var` field and only type parameters; a name any
+// declaration of which is not one is left in `notValue`.
 func addValueRecordCandidate(
   d: in RecordDecl,
   records: in List[RecordDecl],
   names: in Map[String, Bool],
   notValue: in Map[String, Bool],
 ): Unit {
-  if isSome(d.generics) or recordHasVarField(d) or not caseTypeNameFree(d.name) {
+  val valueParameter = match d.generics {
+    case Some(gp) -> gp.params.count != genericTypeParamNames(d.generics).count
+    case None -> false
+  }
+  if valueParameter or recordHasVarField(d) or not caseTypeNameFree(d.name) {
     if not notValue.containsKey(d.name) {
       notValue.add(d.name, true)
     }
@@ -188,11 +216,10 @@ func addValueRecordCandidate(
 func caseDatatypeOf(
   ct: in CaseType, distincts: in Map[String, TypeExpr], declared: in Map[String, Bool]
 ): Option[SymbolDecl] {
-  val withSelf: Map[String, Bool] = newMap()
+  val withParams: Map[String, Bool] = newMap()
   for k in mapKeys(declared) {
-    withSelf.add(k, true)
+    withParams.add(k, true)
   }
-  withSelf.add(ct.name, true)
   val sortParams: List[String] = newList()
   val sortParamSorts: List[Sort] = newList()
   for tp in ct.typeParams {
@@ -200,8 +227,10 @@ func caseDatatypeOf(
     sortParams.add(sp)
     val noArgs: List[Sort] = newList()
     sortParamSorts.add(SDatatype(name = sp, args = noArgs))
-    withSelf.add(sp, true)
+    withParams.add(sp, true)
   }
+  // The union at its own parameters, the one way a case may name it.
+  val selfSort: Sort = SDatatype(name = ct.name, args = sortParamSorts)
   val ctors: List[DatatypeCtor] = newList()
   var baseCase = false
   var ci = 0
@@ -215,12 +244,10 @@ func caseDatatypeOf(
         ct.typeParams,
         sortParamSorts
       )
-      if not casePayloadSort(sort, withSelf) {
+      if smtRenderSort(sort) == smtRenderSort(selfSort) {
+        recursive = true
+      } else if sortNamesDatatype(sort, ct.name) or not casePayloadSort(sort, withParams) {
         return None
-      }
-      match sort {
-        case SDatatype(n, _) -> if n == ct.name { recursive = true }
-        case _ -> ()
       }
       fields.add(DatatypeField(name = caseSelectorName(ct.name, ct.cases[ci], ct.fieldNames[ci][fi]), sort = sort))
       fi = fi + 1
@@ -328,14 +355,18 @@ func constructCase(
   }
   val sort: Sort = SDatatype(name = typeName, args = typeArgs)
   val instance = match instantiateCtor(env, sort, ctor) { case Some(c) -> c; case None -> return None }
+  // A `Some(x)` or `Ok(x)` not yet given its type takes the field's.
+  val typed: List[Term] = newList()
   var i = 0
   while i < paired.count {
-    if smtRenderSort(sortOf(paired[i])) != smtRenderSort(instance.fields[i].sort) {
+    val term = match coerceToSort(paired[i], instance.fields[i].sort) { case Ok(t) -> t; case Err(_) -> return None }
+    if smtRenderSort(sortOf(term)) != smtRenderSort(instance.fields[i].sort) {
       return None
     }
+    typed.add(term)
     i = i + 1
   }
-  Some(value = caseTermOfSort(typeName, caseName, paired, sort))
+  Some(value = caseTermOfSort(typeName, caseName, typed, sort))
 }
 
 // The terms of `args` in the order of `ctor`'s fields.
@@ -694,15 +725,70 @@ func addPackageCase(types: in List[CaseType], others: in List[String], it: in It
 // unnamed, which keeps `signatureTypesKnown` from admitting it.
 func resolveCaseRefs(fn: in FunctionDecl, pkg: in PackageCases): FunctionDecl {
   val clauses: List[ContractClause] = newList()
+  val unbind = { e: Expr -> withArmBindings(e, pkg) }
   val rewrite = { e: Expr -> resolvedCaseRef(e, pkg) }
   for c in fn.contracts {
     match c {
-      case CCRequires(e, sp) -> clauses.add(CCRequires(expr = CE.mapExpr(e, rewrite), span = sp))
-      case CCEnsures(e, sp) -> clauses.add(CCEnsures(expr = CE.mapExpr(e, rewrite), span = sp))
+      case CCRequires(e, sp) -> clauses.add(CCRequires(expr = CE.mapExpr(CE.mapExpr(e, unbind), rewrite), span = sp))
+      case CCEnsures(e, sp) -> clauses.add(CCEnsures(expr = CE.mapExpr(CE.mapExpr(e, unbind), rewrite), span = sp))
       case _ -> clauses.add(c)
     }
   }
   fn.copy(contracts = clauses)
+}
+
+// `withCaseRefs` reads every bare name as a case, but in a `match` arm a name its pattern binds is that binding:
+// restores those names (and `name.field` of one) in each arm.  A name that is also a case of the package stays a case.
+func withArmBindings(e: in Expr, pkg: in PackageCases): Expr {
+  val (scrutinee, arms) = match e.kind { case EMatch(s, a) -> (s, a); case _ -> return e }
+  val result: List[MatchArm] = newList()
+  for arm in arms {
+    val bound: List[String] = newList()
+    collectPatternBinders(arm.pattern.kind, bound)
+    val names: List[String] = newList()
+    for n in bound {
+      var isCase = false
+      for t in pkg.types {
+        if t.cases.contains(n) {
+          isCase = true
+        }
+      }
+      if not isCase {
+        names.add(n)
+      }
+    }
+    if names.count == 0 {
+      result.add(arm)
+    } else {
+      val restore = { x: Expr -> boundName(x, names) }
+      val one: List[MatchArm] = newList()
+      one.add(arm)
+      val probe = e.copy(kind = EMatch(scrutinee = e.copy(kind = ELiteral(lit = LUnit)), arms = one))
+      match CE.mapExpr(probe, restore).kind {
+        case EMatch(_, mapped) -> result.add(mapped[0])
+        case _ -> result.add(arm)
+      }
+    }
+  }
+  e.copy(kind = EMatch(scrutinee = scrutinee, arms = result))
+}
+
+// The plain reference the case reference `e` stands for when it names one of `names`.
+func boundName(e: in Expr, names: in List[String]): Expr {
+  val path = match e.kind { case EPath(p) -> if isCaseRef(p) { p } else { return e }; case _ -> return e }
+  val typeName = path.segments[1]
+  val caseName = path.segments[2]
+  val segments: List[String] = newList()
+  if typeName == "" and names.contains(caseName) {
+    segments.add(caseName)
+    return e.copy(kind = EPath(path = ModulePath(segments = segments, span = path.span)))
+  }
+  if names.contains(typeName) {
+    segments.add(typeName)
+    val receiver = e.copy(kind = EPath(path = ModulePath(segments = segments, span = path.span)))
+    return e.copy(kind = EMember(receiver = receiver, memberName = caseName))
+  }
+  e
 }
 
 func resolvedCaseRef(e: in Expr, pkg: in PackageCases): Expr {

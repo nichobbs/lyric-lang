@@ -5037,3 +5037,59 @@ test "a generic union is one parametric datatype (#10592)" {
   )
   assertTrue(summaryHasCounterexample(wrong), "generic-union-refuted")
 }
+
+func assertProvedWithCore(body: in String, label: in String): Unit {
+  val s = proveWithCore(body)
+  assertTrue(not summaryHasErrorDiag(s) and not summaryHasFailure(s), label + diagnosticMessages(s))
+}
+
+test "a union payload may instantiate another generic type or `Option` (#10592)" {
+  assertProvedWithCore(
+    "record Pair[A, B] {\n  first: A\n  second: B\n}\nunion W {\n  case P(p: Pair[Int, Int])\n  case N\n}\n" +
+      "func f(p: in Pair[Int, Int]): Int\n  ensures: result == p.first\n{\n  match W.P(p) {\n    case P(q) -> q.first\n    case N -> 0\n  }\n}\n",
+    "generic-record-payload"
+  )
+  assertProvedWithCore(
+    "union Opt[T] {\n  case Has(v: T)\n  case Nothing\n}\nunion W {\n  case H(o: Opt[Int])\n  case E\n}\n" +
+      "func f(o: in Opt[Int]): Int\n  ensures: result >= 0\n{\n  match W.H(o) {\n    case H(x) -> match x {\n      case Has(v) -> if v >= 0 { v } else { 0 }\n      case Nothing -> 0\n    }\n    case E -> 0\n  }\n}\n",
+    "generic-union-payload-of-a-union"
+  )
+  assertProvedWithCore(
+    "union M {\n  case O(v: Option[Int])\n  case Z\n}\n" +
+      "func f(n: in Int): Int\n  ensures: result == n\n{\n  match M.O(Some(n)) {\n    case O(o) -> match o {\n      case Some(v) -> v\n      case None -> n\n    }\n    case Z -> n\n  }\n}\n",
+    "option-payload"
+  )
+}
+
+test "a union may name itself at its own parameters (#10592)" {
+  val list = "union Chain[T] {\n  case End\n  case Link(head: T, tail: Chain[T])\n}\n"
+  assertProvedWithCore(
+    list +
+      "func f(a: in Int, rest: in Chain[Int]): Int\n  ensures: result == a\n{\n  match Chain.Link(a, rest) {\n    case Link(h, _) -> h\n    case End -> 0\n  }\n}\n",
+    "recursive-generic-union"
+  )
+  val wrong = proveWithCore(
+    list +
+      "func f(a: in Int, rest: in Chain[Int]): Int\n  ensures: result == a + 1\n{\n  match Chain.Link(a, rest) {\n    case Link(h, _) -> h\n    case End -> 0\n  }\n}\n"
+  )
+  assertTrue(summaryHasCounterexample(wrong), "recursive-generic-union-refuted")
+  // Nested through another type, or at other arguments, the solver has no such datatype.
+  assertUnmodelledMatch(
+    "union Tree {\n  case Leaf\n  case Node(next: Option[Tree])\n}\n" +
+      "func f(t: in Tree): Int\n  ensures: result == 0\n{\n  match t {\n    case Leaf -> 0\n    case Node(_) -> 0\n  }\n}\n",
+    "union-nested-through-option"
+  )
+  assertUnmodelledMatch(
+    "union Deep[T] {\n  case Stop\n  case Down(n: Deep[Option[T]])\n}\n" +
+      "func f(d: in Deep[Int]): Int\n  ensures: result == 0\n{\n  match d {\n    case Stop -> 0\n    case Down(_) -> 0\n  }\n}\n",
+    "union-at-other-arguments"
+  )
+}
+
+test "a construction that fixes one of two type parameters is not modelled (#10592)" {
+  assertUntranslatable(
+    "union Either[A, B] {\n  case L(a: A)\n  case R(b: B)\n}\n" +
+      "func f(n: in Int): Int\n  ensures: result == n\n{\n  val e: Either[Int, String] = Either.L(n)\n  match e {\n    case L(a) -> a\n    case R(_) -> n\n  }\n}\n",
+    "generic-union-one-parameter-open"
+  )
+}

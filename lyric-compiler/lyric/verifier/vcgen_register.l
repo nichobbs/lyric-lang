@@ -1156,7 +1156,7 @@ func admitRecords(
   }
 }
 
-// The name of a `pub` record, exposed record, union or enum without type or value parameters a proof may model.
+// The name of a `pub` record, exposed record, union or enum without value parameters a proof may model.
 func importedTypeName(it: in Item): Option[String] {
   match importedRecordDecl(it) {
     case Some(decl) -> return Some(value = decl.name)
@@ -1167,7 +1167,11 @@ func importedTypeName(it: in Item): Option[String] {
     case _ -> return None
   }
   match it.kind {
-    case IUnion(d) -> if isNone(d.generics) { Some(value = d.name) } else { None }
+    case IUnion(d) -> if match d.generics { case Some(gp) -> gp.params.count == genericTypeParamNames(d.generics).count; case None -> true } {
+      Some(value = d.name)
+    } else {
+      None
+    }
     case IEnum(d) -> Some(value = d.name)
     case _ -> None
   }
@@ -1183,11 +1187,11 @@ func modelledType(it: in Item, admitted: in List[String]): Option[Item] {
         known.add(a)
       }
       known.add(d.name)
-      val noParams: List[String] = newList()
+      val typeParams = genericTypeParamNames(d.generics)
       for c in d.cases {
         for f in c.fields {
           val te = match f { case UFNamed(_, t, _) -> t; case UFPos(t, _) -> t }
-          if not typeExprKnown(te, noParams, known) {
+          if not typeExprKnown(te, typeParams, known) {
             return None
           }
         }
