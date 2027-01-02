@@ -4099,7 +4099,7 @@ preserves the allocated A0040 (`call is not in scope inside
 requires:`) and A0041 (template-imports diagnostic referenced in
 `docs/27-aspect-libraries.md` §6.2.1).
 
-**Aspect configuration (`docs/26 §8`, D1695).** A field of an aspect's `config { }` whose type a `config` block takes (`Bool`, `Int`, `Long`, `Float`, `Double`, `String`, or a range of the numeric ones) and whose default, if any, is a literal, is read from `LYRIC_ASPECT_<NAME>_<FIELD>` once, as a `config` block field is: the default applies when the variable is unset, a field with no default is required, and an unparsable or out-of-range value stops startup with exit 78 (`G0003`, `G0004`). `<NAME>` is the aspect's name, upper-cased. A field of another type keeps the value the aspect writes.
+**Aspect configuration (`docs/26 §8`, D1695).** A field of an aspect's `config { }` whose type a `config` block takes (`Bool`, `Int`, `Long`, `Float`, `Double`, `String`, or a range of the numeric ones) and whose default, if any, is a literal, is read from `LYRIC_ASPECT_<NAME>_<FIELD>` once, as a `config` block field is: the default applies when the variable is unset, a field with no default is required, and an unparsable or out-of-range value stops startup with exit 78 (`G0003`, `G0004`). `<NAME>` is the aspect's name, upper-cased. A field of another type keeps the value the aspect writes. The weave names the block `__aspect_<Name>`; a `config` block of your own may not start with `__aspect_` (**T0284**).
 
 ### 14.7 Bootstrap limitations (current milestone)
 

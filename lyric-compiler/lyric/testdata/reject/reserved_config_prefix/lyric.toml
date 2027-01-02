@@ -1,0 +1,7 @@
+[package]
+name = "reject-reserved-config-prefix"
+version = "0.1.0"
+[project]
+name = "RejectReservedConfigPrefix"
+[project.packages]
+"App" = "app"

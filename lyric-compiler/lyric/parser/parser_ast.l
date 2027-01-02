@@ -47,6 +47,25 @@ pub func modulePathQualifier(segs: in List[String]): String {
   s
 }
 
+/// The prefix of the `config` block the weave adds for an aspect.  User code may not declare one (T0284).
+pub val aspectConfigPrefix: String = "__aspect_"
+
+/// The name of the `config` block the weave adds for aspect `aspectName`; its fields read
+/// `LYRIC_ASPECT_<NAME>_<FIELD>` (docs/26 section 8).
+pub func aspectConfigBlockName(aspectName: in String): String {
+  aspectConfigPrefix + aspectName
+}
+
+/// Whether a `config` block name is one the weave reserves for an aspect's fields.
+pub func isAspectConfigBlock(blockName: in String): Bool {
+  blockName.startsWith(aspectConfigPrefix)
+}
+
+/// The annotation on the items the weave generates: an outermost wrapper (D391) and an aspect's `config` block.
+pub func wovenAnnotationName(): String {
+  "__lyric_woven"
+}
+
 pub union Visibility {
   case VisPub(span: Span)
   case VisInternal(span: Span)

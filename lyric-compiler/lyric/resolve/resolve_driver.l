@@ -42,7 +42,8 @@ func isWholeImport(imp: in ImportDecl): Bool {
 }
 
 /// What `imports` re-exports: each package re-exported whole (`pub use P`) and each name re-exported by name, as
-/// `P::name` (`pub use P.{name}`, D1686).
+/// `P::name` (`pub use P.{name}`, D1686).  A renamed item is skipped here without a diagnostic: the checker
+/// reports it as T0278.
 pub func reexportsOf(imports: in List[ImportDecl]): List[String] {
   val acc: List[String] = newList()
   for imp in imports {

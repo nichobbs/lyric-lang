@@ -1742,6 +1742,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `T0192` | An `impl` method of a `@pure` interface method is not itself `@pure` (#7410) |
 | `T0281` | An `impl` method's `where` clause bounds a type parameter by something the interface method does not declare. A caller through the interface cannot meet it; declare the bound on the interface method. |
 | `T0282` | A record, union case, opaque or protected field's type names `Self`. `Self` is only for method signatures; write the type's name. |
+| `T0284` | A `config` block is named `__aspect_...`, which the weaver reserves for the config of woven aspects. Rename the block. |
 
 ### Type checker warnings (W-series)
 
