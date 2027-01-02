@@ -763,6 +763,8 @@ func withArmBindings(e: in Expr, pkg: in PackageCases): Expr {
       val restore = { x: Expr -> boundName(x, names) }
       val one: List[MatchArm] = newList()
       one.add(arm)
+      // `CE.mapExpr` rewrites expressions, not arm bodies or guards alone, so the arm goes through it in a `match`
+      // of its own: only its names are restored, and the unit scrutinee is discarded.
       val probe = e.copy(kind = EMatch(scrutinee = e.copy(kind = ELiteral(lit = LUnit)), arms = one))
       match CE.mapExpr(probe, restore).kind {
         case EMatch(_, mapped) -> result.add(mapped[0])
