@@ -16775,3 +16775,47 @@ test "Self in a record, union, opaque or protected field is T0282" {
   )
   assertEqualInt(countDiagCode(cr, "T0282"), 4, diagCodesOf(cr))
 }
+
+test "union case argument of the wrong type rejected (#10713)" {
+  val src = "package P\nunion U { case A(x: Int) case B }\nfunc f(): Unit { val _ = U.A(\"hello\") }\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0104"), "positional: T0104")
+  val named = "package P\nunion U { case A(x: Int) case B }\nfunc f(): Unit { val _ = A(x = true) }\n"
+  assertTrue(hasDiagCode(parseCheck(named), "T0104"), "bare case, named: T0104")
+  val range = "package P\ntype Age = Int range 0 ..= 150\nunion U { case A(x: Age) case B }\nfunc f(): Unit { val _ = U.A(500) }\n"
+  assertTrue(hasDiagCode(parseCheck(range), "T0104"), "base literal for a range payload: T0104")
+  val genericSrc = "package P\nunion U[T] { case P(a: T, b: T) case N }\nfunc f(): Unit { val _ = U.P(1, \"x\") }\n"
+  assertTrue(hasDiagCode(parseCheck(genericSrc), "T0110"), "two arguments for one type parameter: T0110")
+}
+
+test "a conflicted union type argument comes from the expected type (#10713)" {
+  val decls = "package P\n" + "interface Sh { func a(self: in Self): Int }\n" + "record C { }\nrecord Q { }\n" +
+    "impl Sh for C { func a(self: in C): Int = 1 }\n" +
+    "impl Sh for Q { func a(self: in Q): Int = 2 }\n" +
+    "union U[T] { case P(a: T, b: T) case N }\n"
+  val ok = decls + "func f(): Unit { val _: U[Sh] = U.P(C(), Q()) }\n"
+  assertTrue(not hasDiagCode(parseCheck(ok), "T0110"), "the expected argument solves it")
+  assertTrue(not hasDiagCode(parseCheck(ok), "T0104"), "both flow to the expected argument")
+  val bad = decls + "func f(): Unit { val _: U[Long] = U.P(1, \"x\") }\n"
+  assertTrue(hasDiagCode(parseCheck(bad), "T0104"), "an argument that does not flow to it: T0104")
+}
+
+test "union case with more arguments than fields rejected (#10713)" {
+  val src = "package P\nunion U { case A(x: Int) case B }\nfunc f(): Unit { val _ = U.A(1, 2) }\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0104"), "one field, two arguments: T0104")
+  val nullary = "package P\nunion U { case A(x: Int) case B }\nfunc f(): Unit { val _ = U.B(3) }\n"
+  assertTrue(hasDiagCode(parseCheck(nullary), "T0104"), "nullary case with an argument: T0104")
+}
+
+test "union case arguments of the field types are accepted (#10713)" {
+  val src = "package P\n" + "union U { case A(x: Double, y: Byte, z: Long) case B }\n" +
+    "union G[T] { case One(v: T) case None2 }\n" +
+    "union P2[T] { case Two(a: T, b: T) case Zero }\n" +
+    "func f(n: in Int): Unit {\n" +
+    "  val a = U.A(x = 1.5, y = 7, z = n.toLong())\n" +
+    "  val g: G[Long] = G.One(5)\n" +
+    "  val h = G.One(\"s\")\n" +
+    "  val w: P2[Long] = P2.Two(1, n.toLong())\n" +
+    "}\n"
+  assertTrue(not hasDiagCode(parseCheck(src), "T0104"), "no T0104 for matching arguments")
+  assertTrue(not hasDiagCode(parseCheck(src), "T0110"), "no T0110 for matching arguments")
+}
