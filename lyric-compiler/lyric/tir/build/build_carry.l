@@ -119,7 +119,9 @@ pub func depHiddenFunctionNames(
   match readDepIface(dep, cache, pkg, it) {
     case Some(i) -> {
       for d in i.decls {
-        if ifVisCode(d.vis) == ifVisCode(IfHidden) and ifKindCode(d.kind) == ifKindCode(IfKFunc) {
+        // A dot-named function (`T.m`) is declared as a method of `T`, its key marked `!fn`.
+        val code = ifKindCode(d.kind)
+        if ifVisCode(d.vis) == ifVisCode(IfHidden) and (code == ifKindCode(IfKFunc) or code == ifKindCode(IfKMethod)) {
           match d.detail {
             case IfDFunc(_, params, _, _, _, _, _) -> {
               // A top-level function's key is `pkg::name(_,..)`; anything else is a member.

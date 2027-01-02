@@ -68,8 +68,11 @@ func restoredCallerEntry(
     return None
   }
   val name = match simpleName(it, sym) { case Some(n) -> n; case None -> return None }
-  if name.contains("::") {
-    return None
+  // A dot-named function `T.m` is `T::m!fn` here, and its entry `T::__lyric_at_m!fn`; a record's own method has
+  // no position-taking entry.
+  val dot = match name.indexOf("::") {
+    case Some(at) -> if name.endsWith(dottedSegmentMark()) { Some(value = at) } else { return None }
+    case None -> None
   }
   val leaf = leafName(name)
   val plain = if leaf.startsWith(bodyName("")) {
@@ -88,7 +91,15 @@ func restoredCallerEntry(
   for p in sig.params {
     params.add(p)
   }
-  restoredEntry(it, restored, pkg, callerName(plain), sig.typeParamCount, params, sig.ret, sig.isAsync)
+  val entryName = match dot {
+    case Some(at) -> {
+      val mark = dottedSegmentMark()
+      val member = name.substring(at + 2, name.length - at - 2 - mark.length)
+      name.substring(0, at + 2) + callerName(member) + mark
+    }
+    case None -> callerName(plain)
+  }
+  restoredEntry(it, restored, pkg, entryName, sig.typeParamCount, params, sig.ret, sig.isAsync)
 }
 
 // The arguments that carry the position of `e`: the file's name (no directory, so a build does not depend on where it
