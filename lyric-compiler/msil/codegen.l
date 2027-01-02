@@ -2393,7 +2393,7 @@ func registerRestoredMethodParamTypes(cctx: in CodegenCtx, keyBase: in String, t
 // MsilType-direct variant of `registerMethodRetTy`; first registration wins.
 // `isSelf` is the impl method's own RAW (pre-erasure) `Self`-return check —
 // callers that already erased `ret` to an `MsilType` (impl-method
-// registration, which needs `implImplRetTys` computed up front for the row
+// registration, which needs each impl method's return computed up front for the row
 // budget, #878) pass it in explicitly since this function has no `TypeExpr`
 // of its own to check (#6434/#6435).
 func registerMethodRetTyMsil(cctx: in CodegenCtx, key: in String, mty: in MsilType, isSelf: in Bool): Unit {
@@ -2892,6 +2892,186 @@ func typeExprMentionsNamesMsil(te: in TypeExpr, names: in List[String]): Bool {
   }
 }
 
+/// Gives out the Field and MethodDef rows of a record, or an exposed record, in the order `lowerRecordMsil` emits them:
+/// the fields, the `.ctor`, the record's own methods, the methods of its `impl` blocks (#878), then the synthesised
+/// overrides (#1480).  An exposed record has the same layout, generic registration included (#6529, docs/43).
+func reserveRecordRowsMsil(
+  cctx: in CodegenCtx,
+  pkgName: in String,
+  decl: in RecordDecl,
+  anns: in List[Annotation],
+  implRows: in List[ImplMethodRowMsil],
+  rows: in RowCursorMsil,
+): Unit {
+  var fieldDefRow = rows.field
+  var methodDefRow = rows.method
+  // lowerMRecord: FieldDef per field; .ctor MethodDef; RMFunc MethodDefs;
+  // followed by injected impl-method MethodDefs (#878).
+  val className = pkgName + "." + decl.name
+  // Cross-package type-name index (#1183 codegen port).
+  registerTypeFqnCandidate(cctx, decl.name, className)
+  // In-bundle generic record support (#2362 / docs/43): a `value: T` field
+  // is reified as VAR(n) rather than erased to object, so the field's
+  // var-index, its FIELD VAR(n) signature, and the VAR-form ctor params are
+  // registered for the construction / field-read routing.
+  val recGenerics = genericNamesOf(decl.generics)
+  // #6568: register the record's OWN arity BEFORE processing its fields
+  // (mirroring the union registration a few lines below, which already
+  // gets this order right).  A field whose type is the enclosing record
+  // itself — directly (`tail: Box[T]`) or nested inside another generic
+  // (`tail: Option[Box[T]]`) — is typed against the type's parameters, which
+  // looks the head FQN up in `cctx.genericTypeArity`.  Registering the
+  // arity only AFTER the field loop left every self-referential field on
+  // a RECORD (unlike a union case, which already registered first)
+  // unable to find its own type's arity, so the field's type argument
+  // silently erased to `MObject` instead of `MGenericInstByName` —
+  // the #6568 repro-2 `MissingMethodException` (ctor signature encoded
+  // the self-referential field as `object` instead of the real type).
+  if recGenerics.count > 0 and not cctx.genericTypeArity.containsKey(className) {
+    cctx.genericTypeArity.add(className, recGenerics.count)
+  }
+  val recCtorParams: List[MsilType] = newList()
+  var fi = 0
+  var fpos = 0
+  while fi < decl.members.count {
+    match decl.members[fi] {
+      case RMField(f) -> {
+        val tok = 0x04000000 + fieldDefRow
+        cctx.fieldTokens.add(className + "/" + f.name, tok)
+        // A field whose type is one of the record's parameters is the VAR form (`MTypeVar`).  This is the
+        // field type and the `.ctor` parameter `lowerRecordMsil` records, so the construction MemberRef
+        // signature byte-matches the TypeDef ctor.
+        val ftyG = headerFieldMsil(cctx, pkgName, decl.name, -1, fpos)
+        val gIdx = match ftyG { case MTypeVar(ix) -> ix; case _ -> -1 }
+        recCtorParams.add(ftyG)
+        val fty = ftyG
+        if not cctx.fieldMsilTypes.containsKey(className + "/" + f.name) {
+          cctx.fieldMsilTypes.add(className + "/" + f.name, unitStorageSlotType(fty))
+        }
+        // Also register under the short `<pkg>/<field>` key so that field accesses
+        // on MObject (list elements) return the correct MSIL type rather than
+        // falling back to MObject.
+        if not cctx.fieldMsilTypes.containsKey(pkgName + "/" + f.name) {
+          cctx.fieldMsilTypes.add(pkgName + "/" + f.name, unitStorageSlotType(fty))
+        }
+        if recGenerics.count > 0 {
+          // For a generic record, EMember reads a field through a closed
+          // GENERICINST TypeSpec via MLdfldGeneric, which needs the exact
+          // FIELD signature: VAR(n) for a type-parameter field, the concrete
+          // FIELD sig otherwise.  Register both the var-index (-1 = concrete)
+          // and the signature under the by-name and positional keys (mirrors
+          // the stdlib path in registerStdlibTypeItemMembers).
+          val fSig = if gIdx >= 0 { buildGenericParamFieldSig(gIdx) } else { buildFieldSig(fty) }
+          cctx.fieldVarIndices.add(className + "/" + f.name, gIdx)
+          cctx.fieldSigBytes.add(className + "/" + f.name, fSig)
+          val byPosVarKey = className + "/field" + toString(fpos)
+          cctx.fieldVarIndices.add(byPosVarKey, gIdx)
+          cctx.fieldSigBytes.add(byPosVarKey, fSig)
+        }
+        // Positional name map (#1730): records the declared field name at
+        // each declaration position so a named-argument constructor call
+        // (`R(c = …, a = …)`) can be reordered to field-declaration order
+        // before the positional `newobj`.  Keyed `<className>/field<pos>`,
+        // matching the cross-package registration in registerStdlibTypeItemMembers.
+        val byPosKey = className + "/field" + toString(fpos)
+        if not cctx.fieldDeclaredNames.containsKey(byPosKey) {
+          cctx.fieldDeclaredNames.add(byPosKey, f.name)
+        }
+        fpos = fpos + 1
+        fieldDefRow = fieldDefRow + 1
+      }
+      case _ -> {
+      }
+    }
+    fi = fi + 1
+  }
+  if recGenerics.count > 0 {
+    if not cctx.genericTypeArity.containsKey(className) {
+      cctx.genericTypeArity.add(className, recGenerics.count)
+    }
+    if not cctx.genericCtorParams.containsKey(className) {
+      cctx.genericCtorParams.add(className, recCtorParams)
+    }
+  }
+  cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
+  cctx.plainRecordClasses.add(className, true)
+  methodDefRow = methodDefRow + 1
+  var mi = 0
+  while mi < decl.members.count {
+    match decl.members[mi] {
+      case RMFunc(fn) -> {
+        // Arity-qualified key guards against duplicate-key crashes and
+        // makes overloaded-method lookup unambiguous (same pattern as
+        // IFunc / registerStdlibFunc — arity key first, bare key as
+        // first-overload fallback for call sites that don't arity-disambiguate).
+        // Real-param count/list (excludes the injected `self`, #4947) so
+        // this matches `args.count` at the call site and `registerMethodParamTypes`/
+        // `Modes` register real-argument slots, not `self`'s.
+        val rmRealParams = realMethodParamsOf(fn.params)
+        val rmSig = typeMemberSig(cctx, pkgName, decl.name, fn.name, rmRealParams.count)
+        val rmArityKey = className + "/" + fn.name + "/" + toString(rmRealParams.count)
+        val rmKey = className + "/" + fn.name
+        if not cctx.methodTokens.containsKey(rmArityKey) {
+          cctx.methodTokens.add(rmArityKey, 0x06000000 + methodDefRow)
+          registerMethodRetTyG(cctx, rmArityKey, fn.ret, pkgName, rmSig)
+          registerMethodParamTypesG(cctx, rmArityKey, rmRealParams, pkgName, rmSig)
+          registerMethodParamModes(cctx, rmArityKey, rmRealParams)
+          // Bare name: first overload wins so existing unqualified call sites work.
+          if not cctx.methodTokens.containsKey(rmKey) {
+            cctx.methodTokens.add(rmKey, 0x06000000 + methodDefRow)
+            registerMethodRetTyG(cctx, rmKey, fn.ret, pkgName, rmSig)
+            registerMethodParamTypesG(cctx, rmKey, rmRealParams, pkgName, rmSig)
+            registerMethodParamModes(cctx, rmKey, rmRealParams)
+          }
+        }
+        methodDefRow = methodDefRow + 1
+      }
+      case _ -> {
+      }
+    }
+    mi = mi + 1
+  }
+  // Register impl-method tokens for this record (#878).
+  methodDefRow = reserveImplMethodRowsMsil(cctx, className, implRows, methodDefRow)
+  // The synthesised overrides come last (`appendDeriveOverridesMsil`).
+  methodDefRow = reserveRecordOverrideRowsMsil(cctx, className, decl, anns, methodDefRow)
+  rows.field = fieldDefRow
+  rows.method = methodDefRow
+}
+
+/// One method of an `impl` block of the package, with what a call site needs of its result.
+record ImplMethodRowMsil {
+  target: String
+  name: String
+  retTy: MsilType
+  retIsSelf: Bool
+}
+
+/// The next Field and MethodDef rows a pre-scan gives out.
+ref record RowCursorMsil {
+  var field: Int
+  var method: Int
+}
+
+/// Gives the methods of every `impl` whose target is `className` their rows from `firstRow`, in the order
+/// `addImplMethodsMsil` appends them to the class; returns the next free row.
+func reserveImplMethodRowsMsil(
+  cctx: in CodegenCtx,
+  className: in String,
+  implRows: in List[ImplMethodRowMsil],
+  firstRow: in Int,
+): Int {
+  var row = firstRow
+  for m in implRows {
+    if m.target == className {
+      cctx.methodTokens.add(className + "/" + m.name, 0x06000000 + row)
+      registerMethodRetTyMsil(cctx, className + "/" + m.name, m.retTy, m.retIsSelf)
+      row = row + 1
+    }
+  }
+  row
+}
+
 /// The Method and Field tokens `addPackageTokens` predicted that do not name their member in the lowered tables, as
 /// `<table>:<key> -> row <n>`.  A prediction that disagrees with emission by one row compiles into calls of the wrong
 /// method or reads of the wrong field (#8894), so the bridges fail the build on any (I0051).  Only definition tokens
@@ -2965,12 +3145,9 @@ pub func misplacedTokensMsil(cctx: in CodegenCtx): List[String] {
   for key in mapKeys(cctx.wireFieldTokens) {
     // `<package>.<wire>/<binding>` is the static field `<wire>__<binding>` (`lowerWireMsil`).
     val slash = String.indexOfRaw(key, "/")
-    var wireName = String.substring(key, 0, slash)
-    var dot = String.indexOfRaw(wireName, ".")
-    while dot >= 0 {
-      wireName = String.substring(wireName, dot + 1, wireName.length - dot - 1)
-      dot = String.indexOfRaw(wireName, ".")
-    }
+    val qualifiedWire = String.substring(key, 0, slash)
+    val dot = String.lastIndexOfRaw(qualifiedWire, ".")
+    val wireName = String.substring(qualifiedWire, dot + 1, qualifiedWire.length - dot - 1)
     val fieldName = wireName + "__" + String.substring(key, slash + 1, key.length - slash - 1)
     checkSuffixTokenMsil(cctx, "wire", key, fieldName, cctx.wireFieldTokens[key], true, bad)
   }
@@ -3077,12 +3254,7 @@ func rowOwnerIsMsil(cctx: in CodegenCtx, row: in Int, isField: in Bool, typeFqn:
   if owner < 0 {
     return false
   }
-  var dot = -1
-  for i in 0 ..< typeFqn.length {
-    if String.substring(typeFqn, i, 1) == "." {
-      dot = i
-    }
-  }
+  val dot = String.lastIndexOfRaw(typeFqn, ".")
   val ns = if dot < 0 { "" } else { String.substring(typeFqn, 0, dot) }
   val simple = String.substring(typeFqn, dot + 1, typeFqn.length - dot - 1)
   val t = typeDefs[owner]
@@ -3163,17 +3335,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   // so the per-record row budget includes the injected impl methods.  A flat
   // list avoids the Map[String,List[String]] + inner newList() pattern that the
   // F# bootstrap emitter does not support.
-  val implImplTargets: List[String] = newList()
-  val implImplNames: List[String] = newList()
-  // Parallel to implImplNames: each impl method's declared return MsilType, so
-  // the methodRetTypes registration below reports a real type to call sites
-  // that dispatch on the concrete receiver (e.g. `self.save(updated)`) (#1602).
-  val implImplRetTys: List[MsilType] = newList()
-  // Parallel to implImplNames: whether the impl method's RAW (pre-erasure)
-  // declared return is (or paren-wraps) bare `Self` (#6434/#6435) — computed
-  // here, alongside `implImplRetTys`, because `registerMethodRetTyMsil` below
-  // only sees the already-erased `MsilType` for this call site.
-  val implImplRetIsSelf: List[Bool] = newList()
+  val implRows: List[ImplMethodRowMsil] = newList()
   var ipi = 0
   while ipi < file.items.count {
     match file.items[ipi].kind {
@@ -3196,8 +3358,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
               } else {
                 implSelfSpellingMsil(cctx, file, pkgName, implIfaceNameMsil(cctx, idecl, pkgName), fn0)
               }
-              implImplTargets.add(targetName)
-              implImplNames.add(fn.name)
               val msig = implMemberSig(
                 cctx,
                 pkgName,
@@ -3205,8 +3365,16 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
                 fn.name,
                 stripExplicitSelfParamMsil(fn.params).count
               )
-              implImplRetTys.add(match fn.ret { case Some(te) -> memberRetMsil(cctx, msig, te, pkgName); case None -> MVoid })
-              implImplRetIsSelf.add(match fn.ret { case Some(te) -> isSelfTypeExprMsil(te); case None -> false })
+              // The declared return is computed here, before any row is given out (#878, #1602), and whether the raw
+              // declared return is bare `Self` (#6434/#6435), which the erased `MsilType` no longer says.
+              implRows.add(
+                ImplMethodRowMsil(
+                  target = targetName,
+                  name = fn.name,
+                  retTy = match fn.ret { case Some(te) -> memberRetMsil(cctx, msig, te, pkgName); case None -> MVoid },
+                  retIsSelf = match fn.ret { case Some(te) -> isSelfTypeExprMsil(te); case None -> false }
+                )
+              )
               // Real-param list excludes an explicit `self` receiver (D037;
               // same fix as interface registration above, #6408) — an impl
               // method may spell its receiver explicitly
@@ -3259,255 +3427,16 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   while i < file.items.count {
     match file.items[i].kind {
       case IRecord(decl) -> {
-        // lowerMRecord: FieldDef per field; .ctor MethodDef; RMFunc MethodDefs;
-        // followed by injected impl-method MethodDefs (#878).
-        val className = pkgName + "." + decl.name
-        // Cross-package type-name index (#1183 codegen port).
-        registerTypeFqnCandidate(cctx, decl.name, className)
-        // In-bundle generic record support (#2362 / docs/43): a `value: T` field
-        // is reified as VAR(n) rather than erased to object, so the field's
-        // var-index, its FIELD VAR(n) signature, and the VAR-form ctor params are
-        // registered for the construction / field-read routing.
-        val recGenerics = genericNamesOf(decl.generics)
-        // #6568: register the record's OWN arity BEFORE processing its fields
-        // (mirroring the union registration a few lines below, which already
-        // gets this order right).  A field whose type is the enclosing record
-        // itself — directly (`tail: Box[T]`) or nested inside another generic
-        // (`tail: Option[Box[T]]`) — is typed against the type's parameters, which
-        // looks the head FQN up in `cctx.genericTypeArity`.  Registering the
-        // arity only AFTER the field loop left every self-referential field on
-        // a RECORD (unlike a union case, which already registered first)
-        // unable to find its own type's arity, so the field's type argument
-        // silently erased to `MObject` instead of `MGenericInstByName` —
-        // the #6568 repro-2 `MissingMethodException` (ctor signature encoded
-        // the self-referential field as `object` instead of the real type).
-        if recGenerics.count > 0 and not cctx.genericTypeArity.containsKey(className) {
-          cctx.genericTypeArity.add(className, recGenerics.count)
-        }
-        val recCtorParams: List[MsilType] = newList()
-        var fi = 0
-        var fpos = 0
-        while fi < decl.members.count {
-          match decl.members[fi] {
-            case RMField(f) -> {
-              val tok = 0x04000000 + fieldDefRow
-              cctx.fieldTokens.add(className + "/" + f.name, tok)
-              // A field whose type is one of the record's parameters is the VAR form (`MTypeVar`).  This is the
-              // field type and the `.ctor` parameter `lowerRecordMsil` records, so the construction MemberRef
-              // signature byte-matches the TypeDef ctor.
-              val ftyG = headerFieldMsil(cctx, pkgName, decl.name, -1, fpos)
-              val gIdx = match ftyG { case MTypeVar(ix) -> ix; case _ -> -1 }
-              recCtorParams.add(ftyG)
-              val fty = ftyG
-              if not cctx.fieldMsilTypes.containsKey(className + "/" + f.name) {
-                cctx.fieldMsilTypes.add(className + "/" + f.name, unitStorageSlotType(fty))
-              }
-              // Also register under the short `<pkg>/<field>` key so that field accesses
-              // on MObject (list elements) return the correct MSIL type rather than
-              // falling back to MObject.
-              if not cctx.fieldMsilTypes.containsKey(pkgName + "/" + f.name) {
-                cctx.fieldMsilTypes.add(pkgName + "/" + f.name, unitStorageSlotType(fty))
-              }
-              if recGenerics.count > 0 {
-                // For a generic record, EMember reads a field through a closed
-                // GENERICINST TypeSpec via MLdfldGeneric, which needs the exact
-                // FIELD signature: VAR(n) for a type-parameter field, the concrete
-                // FIELD sig otherwise.  Register both the var-index (-1 = concrete)
-                // and the signature under the by-name and positional keys (mirrors
-                // the stdlib path in registerStdlibTypeItemMembers).
-                val fSig = if gIdx >= 0 { buildGenericParamFieldSig(gIdx) } else { buildFieldSig(fty) }
-                cctx.fieldVarIndices.add(className + "/" + f.name, gIdx)
-                cctx.fieldSigBytes.add(className + "/" + f.name, fSig)
-                val byPosVarKey = className + "/field" + toString(fpos)
-                cctx.fieldVarIndices.add(byPosVarKey, gIdx)
-                cctx.fieldSigBytes.add(byPosVarKey, fSig)
-              }
-              // Positional name map (#1730): records the declared field name at
-              // each declaration position so a named-argument constructor call
-              // (`R(c = …, a = …)`) can be reordered to field-declaration order
-              // before the positional `newobj`.  Keyed `<className>/field<pos>`,
-              // matching the cross-package registration in registerStdlibTypeItemMembers.
-              val byPosKey = className + "/field" + toString(fpos)
-              if not cctx.fieldDeclaredNames.containsKey(byPosKey) {
-                cctx.fieldDeclaredNames.add(byPosKey, f.name)
-              }
-              fpos = fpos + 1
-              fieldDefRow = fieldDefRow + 1
-            }
-            case _ -> {
-            }
-          }
-          fi = fi + 1
-        }
-        if recGenerics.count > 0 {
-          if not cctx.genericTypeArity.containsKey(className) {
-            cctx.genericTypeArity.add(className, recGenerics.count)
-          }
-          if not cctx.genericCtorParams.containsKey(className) {
-            cctx.genericCtorParams.add(className, recCtorParams)
-          }
-        }
-        cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
-        cctx.plainRecordClasses.add(className, true)
-        methodDefRow = methodDefRow + 1
-        var mi = 0
-        while mi < decl.members.count {
-          match decl.members[mi] {
-            case RMFunc(fn) -> {
-              // Arity-qualified key guards against duplicate-key crashes and
-              // makes overloaded-method lookup unambiguous (same pattern as
-              // IFunc / registerStdlibFunc — arity key first, bare key as
-              // first-overload fallback for call sites that don't arity-disambiguate).
-              // Real-param count/list (excludes the injected `self`, #4947) so
-              // this matches `args.count` at the call site and `registerMethodParamTypes`/
-              // `Modes` register real-argument slots, not `self`'s.
-              val rmRealParams = realMethodParamsOf(fn.params)
-              val rmSig = typeMemberSig(cctx, pkgName, decl.name, fn.name, rmRealParams.count)
-              val rmArityKey = className + "/" + fn.name + "/" + toString(rmRealParams.count)
-              val rmKey = className + "/" + fn.name
-              if not cctx.methodTokens.containsKey(rmArityKey) {
-                cctx.methodTokens.add(rmArityKey, 0x06000000 + methodDefRow)
-                registerMethodRetTyG(cctx, rmArityKey, fn.ret, pkgName, rmSig)
-                registerMethodParamTypesG(cctx, rmArityKey, rmRealParams, pkgName, rmSig)
-                registerMethodParamModes(cctx, rmArityKey, rmRealParams)
-                // Bare name: first overload wins so existing unqualified call sites work.
-                if not cctx.methodTokens.containsKey(rmKey) {
-                  cctx.methodTokens.add(rmKey, 0x06000000 + methodDefRow)
-                  registerMethodRetTyG(cctx, rmKey, fn.ret, pkgName, rmSig)
-                  registerMethodParamTypesG(cctx, rmKey, rmRealParams, pkgName, rmSig)
-                  registerMethodParamModes(cctx, rmKey, rmRealParams)
-                }
-              }
-              methodDefRow = methodDefRow + 1
-            }
-            case _ -> {
-            }
-          }
-          mi = mi + 1
-        }
-        // Register impl-method tokens for this record (#878).
-        var ni = 0
-        while ni < implImplTargets.count {
-          if implImplTargets[ni] == className {
-            cctx.methodTokens.add(className + "/" + implImplNames[ni], 0x06000000 + methodDefRow)
-            registerMethodRetTyMsil(cctx, className + "/" + implImplNames[ni], implImplRetTys[ni], implImplRetIsSelf[ni])
-            methodDefRow = methodDefRow + 1
-          }
-          ni = ni + 1
-        }
-        // The synthesised overrides come last (`appendDeriveOverridesMsil`).
-        methodDefRow = reserveRecordOverrideRowsMsil(cctx, className, decl, file.items[i].annotations, methodDefRow)
+        val rows = RowCursorMsil(field = fieldDefRow, method = methodDefRow)
+        reserveRecordRowsMsil(cctx, pkgName, decl, file.items[i].annotations, implRows, rows)
+        fieldDefRow = rows.field
+        methodDefRow = rows.method
       }
       case IExposedRec(decl) -> {
-        // #6529: identical layout to IRecord, INCLUDING the in-bundle generic
-        // registration (genericTypeArity / genericCtorParams / fieldVarIndices /
-        // fieldSigBytes / the *G-suffixed method registrars).  A prior version of
-        // this arm only mirrored IRecord's non-generic bookkeeping, so a generic
-        // `exposed record`'s TypeDef was written with a GenericParam row
-        // (`lowerRecordMsil` sets `MRecord.generics` identically for both kinds)
-        // but every constructor/field-read site fell back to the plain
-        // (non-generic) path — `buildInBundleGenericCtorTok` bails to 0 when
-        // `genericTypeArity`/`genericCtorParams` lack the className key — so
-        // callers referenced the open generic TypeDef directly instead of a
-        // closed GENERICINST TypeSpec, and the CLR loader rejected it with
-        // TypeLoadException.  See docs/43 for the in-bundle generics design.
-        val className = pkgName + "." + decl.name
-        registerTypeFqnCandidate(cctx, decl.name, className)
-        val recGenerics = genericNamesOf(decl.generics)
-        // #6568: register the record's OWN arity BEFORE processing its fields —
-        // see the identical fix (and its rationale) on the IRecord arm above.
-        if recGenerics.count > 0 and not cctx.genericTypeArity.containsKey(className) {
-          cctx.genericTypeArity.add(className, recGenerics.count)
-        }
-        val recCtorParams: List[MsilType] = newList()
-        var fi = 0
-        var fpos = 0
-        while fi < decl.members.count {
-          match decl.members[fi] {
-            case RMField(f) -> {
-              val tok = 0x04000000 + fieldDefRow
-              cctx.fieldTokens.add(className + "/" + f.name, tok)
-              val ftyG = headerFieldMsil(cctx, pkgName, decl.name, -1, fpos)
-              val gIdx = match ftyG { case MTypeVar(ix) -> ix; case _ -> -1 }
-              recCtorParams.add(ftyG)
-              val fty = ftyG
-              if not cctx.fieldMsilTypes.containsKey(className + "/" + f.name) {
-                cctx.fieldMsilTypes.add(className + "/" + f.name, unitStorageSlotType(fty))
-              }
-              if not cctx.fieldMsilTypes.containsKey(pkgName + "/" + f.name) {
-                cctx.fieldMsilTypes.add(pkgName + "/" + f.name, unitStorageSlotType(fty))
-              }
-              if recGenerics.count > 0 {
-                val fSig = if gIdx >= 0 { buildGenericParamFieldSig(gIdx) } else { buildFieldSig(fty) }
-                cctx.fieldVarIndices.add(className + "/" + f.name, gIdx)
-                cctx.fieldSigBytes.add(className + "/" + f.name, fSig)
-                val byPosVarKey = className + "/field" + toString(fpos)
-                cctx.fieldVarIndices.add(byPosVarKey, gIdx)
-                cctx.fieldSigBytes.add(byPosVarKey, fSig)
-              }
-              val byPosKey = className + "/field" + toString(fpos)
-              if not cctx.fieldDeclaredNames.containsKey(byPosKey) {
-                cctx.fieldDeclaredNames.add(byPosKey, f.name)
-              }
-              fpos = fpos + 1
-              fieldDefRow = fieldDefRow + 1
-            }
-            case _ -> {
-            }
-          }
-          fi = fi + 1
-        }
-        if recGenerics.count > 0 {
-          if not cctx.genericTypeArity.containsKey(className) {
-            cctx.genericTypeArity.add(className, recGenerics.count)
-          }
-          if not cctx.genericCtorParams.containsKey(className) {
-            cctx.genericCtorParams.add(className, recCtorParams)
-          }
-        }
-        cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
-        cctx.plainRecordClasses.add(className, true)
-        methodDefRow = methodDefRow + 1
-        var mi = 0
-        while mi < decl.members.count {
-          match decl.members[mi] {
-            case RMFunc(fn) -> {
-              // Arity-qualified key; see IRecord RMFunc above (real-param
-              // count/list, excluding the injected `self` — #4947).
-              val xrmRealParams = realMethodParamsOf(fn.params)
-              val xrmSig = typeMemberSig(cctx, pkgName, decl.name, fn.name, xrmRealParams.count)
-              val xrmArityKey = className + "/" + fn.name + "/" + toString(xrmRealParams.count)
-              val xrmKey = className + "/" + fn.name
-              if not cctx.methodTokens.containsKey(xrmArityKey) {
-                cctx.methodTokens.add(xrmArityKey, 0x06000000 + methodDefRow)
-                registerMethodRetTyG(cctx, xrmArityKey, fn.ret, pkgName, xrmSig)
-                registerMethodParamTypesG(cctx, xrmArityKey, xrmRealParams, pkgName, xrmSig)
-                registerMethodParamModes(cctx, xrmArityKey, xrmRealParams)
-                if not cctx.methodTokens.containsKey(xrmKey) {
-                  cctx.methodTokens.add(xrmKey, 0x06000000 + methodDefRow)
-                  registerMethodRetTyG(cctx, xrmKey, fn.ret, pkgName, xrmSig)
-                  registerMethodParamTypesG(cctx, xrmKey, xrmRealParams, pkgName, xrmSig)
-                  registerMethodParamModes(cctx, xrmKey, xrmRealParams)
-                }
-              }
-              methodDefRow = methodDefRow + 1
-            }
-            case _ -> {
-            }
-          }
-          mi = mi + 1
-        }
-        var ni = 0
-        while ni < implImplTargets.count {
-          if implImplTargets[ni] == className {
-            cctx.methodTokens.add(className + "/" + implImplNames[ni], 0x06000000 + methodDefRow)
-            registerMethodRetTyMsil(cctx, className + "/" + implImplNames[ni], implImplRetTys[ni], implImplRetIsSelf[ni])
-            methodDefRow = methodDefRow + 1
-          }
-          ni = ni + 1
-        }
-        // The synthesised overrides come last (`appendDeriveOverridesMsil`).
-        methodDefRow = reserveRecordOverrideRowsMsil(cctx, className, decl, file.items[i].annotations, methodDefRow)
+        val rows = RowCursorMsil(field = fieldDefRow, method = methodDefRow)
+        reserveRecordRowsMsil(cctx, pkgName, decl, file.items[i].annotations, implRows, rows)
+        fieldDefRow = rows.field
+        methodDefRow = rows.method
       }
       case IUnion(decl) -> {
         // lowerMUnion: protected .ctor for abstract base + one lowerMRecord/lowerMNullaryUnionCase per case.
@@ -3515,15 +3444,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         val unionFqn = pkgName + "." + decl.name
         // The methods of an `impl` whose target is this union sit on the abstract base, which `lowerMUnion`
         // emits before the base's own .ctor (#9470): one MethodDef row each, registered like a record's.
-        var uni = 0
-        while uni < implImplTargets.count {
-          if implImplTargets[uni] == unionFqn {
-            cctx.methodTokens.add(unionFqn + "/" + implImplNames[uni], 0x06000000 + methodDefRow)
-            registerMethodRetTyMsil(cctx, unionFqn + "/" + implImplNames[uni], implImplRetTys[uni], implImplRetIsSelf[uni])
-            methodDefRow = methodDefRow + 1
-          }
-          uni = uni + 1
-        }
+        methodDefRow = reserveImplMethodRowsMsil(cctx, unionFqn, implRows, methodDefRow)
         methodDefRow = methodDefRow + 1  // abstract base's protected .ctor
         registerTypeFqnCandidate(cctx, decl.name, unionFqn)
         // In-bundle generic union support (#2362): the union and every case are
@@ -3789,15 +3710,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           methodDefRow = methodDefRow + 1  // opaque .ctor
           cctx.opaqueClasses.add(className, true)
           // The methods of every `impl` for the opaque type follow its constructor, as a record's follow its own members (#878, #9038).
-          var oni = 0
-          while oni < implImplTargets.count {
-            if implImplTargets[oni] == className {
-              cctx.methodTokens.add(className + "/" + implImplNames[oni], 0x06000000 + methodDefRow)
-              registerMethodRetTyMsil(cctx, className + "/" + implImplNames[oni], implImplRetTys[oni], implImplRetIsSelf[oni])
-              methodDefRow = methodDefRow + 1
-            }
-            oni = oni + 1
-          }
+          methodDefRow = reserveImplMethodRowsMsil(cctx, className, implRows, methodDefRow)
         }
       }
       case IProtected(decl) -> {
@@ -4001,15 +3914,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // a distinct value works as a Map/Set key (#7375).
         methodDefRow = methodDefRow + 2
         // Then the methods of any `impl` for this type (#10509).
-        var di = 0
-        while di < implImplTargets.count {
-          if implImplTargets[di] == className {
-            cctx.methodTokens.add(className + "/" + implImplNames[di], 0x06000000 + methodDefRow)
-            registerMethodRetTyMsil(cctx, className + "/" + implImplNames[di], implImplRetTys[di], implImplRetIsSelf[di])
-            methodDefRow = methodDefRow + 1
-          }
-          di = di + 1
-        }
+        methodDefRow = reserveImplMethodRowsMsil(cctx, className, implRows, methodDefRow)
       }
       case IConfig(decl) -> {
         // Config block: N FieldDef rows (one per field) + 1 MethodDef row (.cctor),
