@@ -72,7 +72,8 @@ func makePackageClasses(pool: in Pool): List[BuiltClass] {
   items.add(LPRecord(rec = pairRec))
   items.add(LPDistinctType(dt = weightDt))
   val noStaticVals: List[LStaticVal] = newList()
-  items.add(LPFuncs(funcsClass = "Utils", fns = addFuncList, staticVals = noStaticVals))
+  val noInitClasses: List[String] = newList()
+  items.add(LPFuncs(funcsClass = "Utils", fns = addFuncList, staticVals = noStaticVals, initClasses = noInitClasses))
 
   val pkg = LPackage(packageName = "test", items = items)
   val cfs = lowerPackage(pkg, pool)

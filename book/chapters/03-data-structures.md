@@ -304,6 +304,8 @@ pub val (width, height): (Int, Int) = (640, 480)
 val (smallest, largest) = minMax([3, 1, 4, 1, 5, 9])   // minMax runs once
 ```
 
+Module values are initialised eagerly: every one is evaluated before `main` starts, whether or not anything reads it, so an initialiser may register something or print. Packages are initialised in dependency order (each after the packages it imports, in the order the imports are written), and values within a package in declaration order. When you want a value computed only if it is used, write `let`.
+
 A module-level pattern must be irrefutable (names, `_`, and tuples of those), since there is nowhere for a failed match to go: `val Some(x) = lookup()` at module level is a compile error (`T0144`). Use a `match` inside a function for shapes that can fail.
 
 Use tuples sparingly. If you find yourself writing `(UserId, Instant, String)` and the meaning of each element is not immediately obvious at the call site, that is a signal that a named record would be clearer. The rule of thumb: tuples for small, local, and obvious groupings; records for anything that crosses function or package boundaries.

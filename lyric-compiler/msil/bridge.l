@@ -2312,6 +2312,15 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // falls back to 0.0.0.0.
   val pvParts = parseSemverMajorMinor(packageVersion)
   val cctx = newCodegenCtx(assemblyName, projArtifacts, nugetAssemblyPaths, pvParts[0], pvParts[1])
+  // Module values are initialised before `main`, packages in dependency order (D1726): each package's static constructor
+  // first runs those of the packages it imports.  Planned before the token pre-scan, which counts the `.cctor` rows.
+  val restoredLibs: List[LoadedArtifact] = newList()
+  for ra in projArtifacts {
+    if not isSdkStdlibArtifactMsil(ra) {
+      restoredLibs.add(ra)
+    }
+  }
+  planModuleValInitMsil(cctx, perPkgFiles, restoredLibs)
   for ra in projArtifacts {
     cctx.restoredHiddenFuncs.add(ra.packageName, pipeHiddenFunctions(projDepDefaults, ra.packageName))
     match mapGet(projDepDefaults.ifaces, ra.packageName) {

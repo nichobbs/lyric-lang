@@ -1201,7 +1201,7 @@ func withGenericItems(file: in SourceFile, generics: in List[Item]): SourceFile 
 // is checked and instantiated like any call. Only a `val` with a declared type
 // is hoisted (the function needs a return type); the `val` itself stays so
 // name resolution and the type check are unchanged.
-func hoistModuleValInits(sf: in SourceFile): SourceFile {
+func hoistModuleValInits(sf: in SourceFile, only: in Option[Map[String, Bool]] = None): SourceFile {
   val items: List[Item] = newList()
   val hoisted: List[Item] = newList()
   for it in sf.items {
@@ -1211,7 +1211,7 @@ func hoistModuleValInits(sf: in SourceFile): SourceFile {
           case PBinding(vn, _) -> {
             match decl.ty {
               case Some(ty) -> {
-                if not isLiteralInit(decl.init) {
+                if not isLiteralInit(decl.init) and (match only { case Some(names) -> names.containsKey(vn); case None -> true }) {
                   hoisted.add(mvInitFuncItem(vn, ty, decl.init, decl.span))
                   // The `val` now just calls its initializer function, so the
                   // (possibly generic) initializer expression lives only in
@@ -1243,6 +1243,54 @@ func hoistModuleValInits(sf: in SourceFile): SourceFile {
     items.add(h)
   }
   sf.copy(items = items)
+}
+
+/// `file` with each module value that has a computed initialiser and no declared type typed as the check types it, and its
+/// initialiser hoisted like a declared one (D1726): hoisting runs before the check, so those values need a check of their
+/// own.  Its diagnostics are dropped: the build checks the file again and reports them.
+func hoistInferredValInits(file: in SourceFile, importedPkgs: in List[ImportedPackage], label: in String): SourceFile {
+  val untyped: Map[String, Bool] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IVal(decl) -> match decl.pattern.kind {
+        case PBinding(vn, _) -> if isNone(decl.ty) and not isLiteralInit(decl.init) {
+          untyped[vn] = true
+        }
+        case _ -> ()
+      }
+      case _ -> ()
+    }
+  }
+  if untyped.count == 0 {
+    return file
+  }
+  val noFiles: List[String] = newList()
+  val opts = nativeMiddleEndOptions(label, noFiles, newList(), newMap(), newList(), newList(), "", true)
+  val located: List[DiagUtil.LocatedDiagnostic] = newList()
+  match pipeCheckFront(file, importedPkgs, opts, collectDiagnostics(located)) {
+    case Some(front) -> hoistModuleValInits(
+      annotateModuleVals(file, front.tcRes.symbols.moduleValTypes),
+      Some(value = untyped)
+    )
+    case None -> file
+  }
+}
+
+/// Add to `reachable` and `worklist` the initialiser function of each non-literal module value of `f`.
+func seedModuleValInits(f: in SourceFile, reachable: in Map[String, Bool], worklist: in List[String]): Unit {
+  val pkg = dottedPath(f.packageDecl.path)
+  for item in f.items {
+    match item.kind {
+      case IFunc(decl) -> if Str.startsWith(decl.name, mvInitFnName("")) {
+        val id = pkg + "." + decl.name + "/0"
+        if not reachable.containsKey(id) {
+          reachable.add(id, true)
+          worklist.add(id)
+        }
+      }
+      case _ -> ()
+    }
+  }
 }
 
 /// The function computing module-level `val` `vn`'s initial value: `init`
@@ -1613,7 +1661,7 @@ pub func compileToNativeWithFeatures(
     sharedInterner = tirInterner,
     rangeSubjectsOut = optsRangeSubjects
   )
-  val userFileChecked = match pipeMiddleEnd(userFile0, importedPkgs, noDeriveImports, pipeInterfaceDecls(importedDecls), pipeRecordDecls(importedDecls), templates, opts, None) {
+  val userFileChecked = match pipeMiddleEnd(hoistInferredValInits(userFile0, importedPkgs, path), importedPkgs, noDeriveImports, pipeInterfaceDecls(importedDecls), pipeRecordDecls(importedDecls), templates, opts, None) {
     case Some(f) -> f
     case None -> return false
   }
@@ -1793,6 +1841,14 @@ pub func compileToNativeWithFeatures(
   units.add(unitOf(userFile, reachable, true, false, tirInputs, userTyped))
   appendBundledUnits(toBundle, reachable, units, tirByPkg, declarationsByPkg(stdBuilds))
 
+  val sourceFiles: List[SourceFile] = newList()
+  sourceFiles.add(userFile)
+  for f in toBundle {
+    sourceFiles.add(f)
+  }
+  val noUsed: List[PrebuiltPackage] = newList()
+  val entryPkg = if fileHasTopLevelMain(userFile) { userPkg } else { "" }
+  val initOrder = initOrderOfPackages(noUsed, sourceFiles, entryPkg)
   linkAndEmitNative(
     units,
     1,
@@ -1803,7 +1859,8 @@ pub func compileToNativeWithFeatures(
     shape,
     componentPkgs,
     pluginAbiFingerprint(stdlibFiles),
-    None
+    None,
+    initOrder
   )
 }
 
@@ -2362,7 +2419,7 @@ func compileNativeProject(
       // which the mode checker's raw-pointer rules (N0100) leave to them.  Every other file is checked.
       buildsStdlib and mei < pk.count and isNativeKernelPackage(pk[mei])
     )
-    val checked = match pipeMiddleEnd(ownFiles0[mei], importedPkgs, noDeriveImports, importedInterfaceDecls, importedRecordDecls, templates, opts, None) {
+    val checked = match pipeMiddleEnd(hoistInferredValInits(ownFiles0[mei], importedPkgs, nativePkgLabelAt(pk, mei)), importedPkgs, noDeriveImports, importedInterfaceDecls, importedRecordDecls, templates, opts, None) {
       case Some(f) -> f
       case None -> return false
     }
@@ -2644,6 +2701,15 @@ func compileNativeProject(
   for p in used {
     rootStdSymbols(p.buildRecord, reachable, fnWorklist)
   }
+  // Module values run before `main` whether or not anything reads them (D1726), so their initialisers are reached, in
+  // pruned dependency packages too.  The standard library's values have no observable effect and are not forced.
+  var svi = 0
+  while svi < ownFiles.count {
+    if prunedPkg[svi] {
+      seedModuleValInits(ownFiles[svi], reachable, fnWorklist)
+    }
+    svi = svi + 1
+  }
   walkReachableFns(fnWorklist, canonical, bareTrailing, bodyIndex, pkgOfId, reachable, pkgImports, implTypes, prune)
 
   // Assemble the codegen units: the package declaring a top-level `func
@@ -2786,15 +2852,21 @@ func compileNativeProject(
   }
   appendBundledUnits(toBundle, reachable, units, tirByPkg, declarationsByPkg(stdBuilds))
 
-  val initOrder: List[String] = newList()
-  var si = units.count - 1
-  while si >= ownFiles.count + used.count {
-    initOrder.add(units[si].pkgName)
-    si = si - 1
+  // The packages whose module values run before `main` (D1726): all of a library's, and what the entry package
+  // imports, directly or not, of a program's.
+  val sourceFiles: List[SourceFile] = newList()
+  for f in ownFiles {
+    sourceFiles.add(f)
   }
-  for name in initOrderOfPackages(used, ownFiles) {
-    initOrder.add(name)
+  for f in toBundle {
+    sourceFiles.add(f)
   }
+  val entryPkg = if mainOwnIdx >= 0 and not libraryBuild {
+    dottedPath(ownFiles[mainOwnIdx].packageDecl.path)
+  } else {
+    ""
+  }
+  val initOrder = initOrderOfPackages(used, sourceFiles, entryPkg)
   val stdUnitNames: List[String] = newList()
   var sui = ownFiles.count + used.count
   while sui < units.count {
@@ -2839,25 +2911,17 @@ func compileNativeProject(
         elsewhere = elsewhere,
         archives = archives,
         loaded = used,
-        initOrder = initOrder,
         ifaces = ifaceFiles,
         stdUnits = stdUnitNames
       )
     )
   } else {
     match link {
-      case Some(l) -> Some(
-        value = l.copy(
-          initOrder = initOrder,
-          ifaces = ifaceFiles,
-          stdUnits = stdUnitNames,
-          stdImports = allImports
-        )
-      )
+      case Some(l) -> Some(value = l.copy(ifaces = ifaceFiles, stdUnits = stdUnitNames, stdImports = allImports))
       case None -> None
     }
   }
-  if not linkAndEmitNative(units, ownFiles.count, outputPath, triple, optLevel, extraClangFlags, shape, componentPkgs, pluginAbiFingerprint(stdlibFiles), linked) {
+  if not linkAndEmitNative(units, ownFiles.count, outputPath, triple, optLevel, extraClangFlags, shape, componentPkgs, pluginAbiFingerprint(stdlibFiles), linked, initOrder) {
     return false
   }
   match link {
@@ -4600,6 +4664,7 @@ func linkAndEmitNative(
   componentPkgs: in List[ComponentPkg],
   pluginAbi: in String,
   link: in Option[PrebuiltLink],
+  initOrder: in List[String],
 ): Bool {
   // Resolve the target triple before codegen (the datalayout depends
   // on it, as does how a by-value record crosses the C boundary).
@@ -4724,7 +4789,6 @@ func linkAndEmitNative(
       }
       Some(
         value = NativeSeparate(
-          initOrder = l.initOrder,
           prebuiltInits = prebuiltInits,
           tolerateUnlowerable = l.stdlibDir.length > 0,
           unlowerable = unlowerable
@@ -4733,12 +4797,9 @@ func linkAndEmitNative(
     }
     case None -> None
   }
-  var npkg = codegenNativeBundle(units, effTriple, separate)
+  var npkg = codegenNativeBundle(units, effTriple, separate, initOrder)
   // Without `--shape` and outside a library build the result is an executable, which needs an entry point.
-  val buildsLibrary = match link {
-    case Some(l) -> l.library.length > 0 or l.stdlibDir.length > 0
-    case None -> false
-  }
+  val buildsLibrary = match link { case Some(l) -> l.library.length > 0 or l.stdlibDir.length > 0; case None -> false }
   if spec.base.length == 0 and not buildsLibrary and not hasEntryPoint(npkg, effTriple) {
     Console.error(
       "error[N0038]: an executable needs a `func main()` with no parameters, and package " + units[0].pkgName +
@@ -7268,7 +7329,6 @@ record PrebuiltLink {
   elsewhere: List[String]
   archives: List[String]
   lto: Bool
-  initOrder: List[String] = newList()
   ifaces: List[NativeInterfaceFile] = newList()
   /// The prebuilt packages the program links, in dependency order.
   loaded: List[PrebuiltPackage] = newList()
@@ -8241,28 +8301,44 @@ func checkSourceDependency(libraries: in List[PrebuiltPackage], pkg: in String, 
   errors == 0
 }
 
-/// The names of the prebuilt packages `used` and of `ownFiles`, each after the packages among them it imports, in the
-/// order given where that holds.  A prebuilt library may import a package built from source here.
-func initOrderOfPackages(used: in List[PrebuiltPackage], ownFiles: in List[SourceFile]): List[String] {
+/// The names of the prebuilt packages `used` and of `files`, each after the packages among them it imports, in the
+/// order the imports are written (D1726).  A prebuilt library may import a package built from source here.  With a
+/// program's `entry` package, only the packages it reaches; with "", every one.
+func initOrderOfPackages(used: in List[PrebuiltPackage], files: in List[SourceFile], entry: in String): List[String] {
   val names: List[String] = newList()
   val imports: Map[String, List[String]] = newMap()
   for p in used {
     names.add(p.name)
     imports[p.name] = p.buildRecord.imports
   }
-  for f in ownFiles {
+  for f in files {
     val name = dottedPath(f.packageDecl.path)
     names.add(name)
+    // A copy, so a prebuilt package's recorded imports are not appended to.
     val deps: List[String] = newList()
-    for im in f.imports {
-      deps.add(dottedPath(im.path))
+    match mapGet(imports, name) {
+      case Some(recorded) -> {
+        for d in recorded {
+          deps.add(d)
+        }
+      }
+      case None -> ()
     }
     imports[name] = deps
+    for im in f.imports {
+      if not im.isExtern {
+        deps.add(dottedPath(im.path))
+      }
+    }
   }
   val order: List[String] = newList()
   val seen: Map[String, Bool] = newMap()
-  for n in names {
-    visitForInit(n, imports, seen, order)
+  if entry.length > 0 {
+    visitForInit(entry, imports, seen, order)
+  } else {
+    for n in names {
+      visitForInit(n, imports, seen, order)
+    }
   }
   order
 }

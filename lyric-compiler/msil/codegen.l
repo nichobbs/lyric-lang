@@ -32,6 +32,7 @@ package Msil.Codegen
 import Std.Core
 import Std.Collections
 import Std.String as String
+import Lyric.Pipeline.{pipeInitImports}
 import Lyric.Parser
 import Lyric.ImplAdapters.{isForeignImplTarget}
 import Lyric.Lexer
@@ -3222,7 +3223,8 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   // IConst names are registered too: a subsequent IVal `val b = SomeConst` can
   // then be recognised as literal without a .cctor row (#1508).
   val constEnv: Map[String, Bool] = newMap()
-  var hasValCctor = false
+  // A package with imported module values to initialise has a `.cctor` of its own (D1726).
+  var hasValCctor = cctx.lctx.cctorPrologues.containsKey(pkgName)
   for entry in plan {
     match entry.item.kind {
       case IConst(decl) -> {
@@ -6887,6 +6889,7 @@ func insnStackDelta(insn: in MInsn): Int {
     case MCallByName(_, _) -> 1
     case MLdftnByName(_, _) -> 1
     case MCallUnsafeAsByref(_, _, _) -> 0
+    case MForceStaticInit(_, _, _) -> 0
   }
 }
 
@@ -23670,7 +23673,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
   }
 
   // Emit the host class: functions + static fields (IConst/IVal).
-  if fns.count > 0 or staticFields.count > 0 {
+  if fns.count > 0 or staticFields.count > 0 or cctx.lctx.cctorPrologues.containsKey(pkgName) {
     items.add(MPFuncs(hostClass = pkgName, funcs = fns, staticFields = staticFields, cctorLocals = cctorInitFctx.locals))
   }
 
@@ -23962,6 +23965,61 @@ func lookupRestoredTypeRefRow(cctx: in CodegenCtx, packageName: in String, typeN
     case Some(row) -> row
     case None -> 0
   }
+}
+
+// ── Eager module values (D1726) ─────────────────────────────────────────────
+// Module values are initialised before `main`, packages in dependency order.  A package's host class runs its static
+// constructor first thing for every imported package that has one, then initialises its own values in declaration order,
+// so the order follows the imports whatever the order of the packages in the assembly.
+/// Give each package of this build the instructions its static constructor starts with: one `RunClassConstructor` for each
+/// package it imports that needs initialising.  `restored` are the restored libraries, without the standard library, whose
+/// values have no observable effect.  Must run before `addPackageTokens`, which counts the `.cctor` rows.
+pub func planModuleValInitMsil(cctx: in CodegenCtx, files: in List[SourceFile], restored: in List[LoadedArtifact]): Unit {
+  val own: Map[String, SourceFile] = newMap()
+  for f in files {
+    own[joinSegsMsil(f.packageDecl.path.segments, ".")] = f
+  }
+  val deps: Map[String, LoadedArtifact] = newMap()
+  for a in restored {
+    deps[a.packageName] = a
+  }
+  val external = { name: String ->
+    match mapGet(deps, name) {
+      case Some(art) -> Mdr.hasStaticCtor(art.dllPath, hostClassFqn(name))
+      case None -> false
+    }
+  }
+  val known: Map[String, Bool] = newMap()
+  for f in files {
+    val pkgName = joinSegsMsil(f.packageDecl.path.segments, ".")
+    val prologue: List[MInsn] = newList()
+    for name in pipeInitImports(f, own, external, known) {
+      val typeRefRow = if own.containsKey(name) {
+        0
+      } else {
+        ensureHostClassTypeRefRow(cctx, name, ensureAssemblyRefForArtifact(cctx, name))
+      }
+      prologue.add(MForceStaticInit(runMrRow = runClassConstructorRowMsil(cctx), hostPkg = name, typeRefRow = typeRefRow))
+    }
+    if prologue.count > 0 {
+      cctx.lctx.cctorPrologues[pkgName] = prologue
+    }
+  }
+}
+
+/// The MemberRef row of `System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(RuntimeTypeHandle)`.
+func runClassConstructorRowMsil(cctx: in CodegenCtx): Int {
+  val helpers = internFfiTypeRef(cctx, "System.Runtime", "System.Runtime.CompilerServices", "RuntimeHelpers")
+  val handle = internFfiTypeRef(cctx, "System.Runtime", "System", "RuntimeTypeHandle")
+  val params: List[MsilType] = newList()
+  params.add(MValueTypeRef(typeRefCode = tdrTypeRef(handle), clrFqn = "System.RuntimeTypeHandle"))
+  ctxAddMemberRef(
+    cctx.lctx,
+    helpers,
+    "RunClassConstructor",
+    "run_class_constructor",
+    buildStaticMethodSigWithCtx(params, MVoid, cctx.lctx)
+  )
 }
 
 // Look up (or allocate) the TypeRef row for a foreign package's

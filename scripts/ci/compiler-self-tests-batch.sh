@@ -139,6 +139,7 @@ declare -A WEIGHT=(
   [lyric-compiler/lyric/tir_loops_self_test.l]=24
   [lyric-compiler/lyric/verifier_records_self_test.l]=24
   [scripts/ci/enum-package-order-e2e.sh]=24
+  [scripts/ci/module-val-init-e2e.sh]=40
   [lyric-compiler/jvm/tir_lower_names_jvm_self_test.l]=22
   [lyric-compiler/lyric/cli_publish_self_test.l]=22
   [lyric-compiler/lyric/default_overload_diag_self_test.l]=22
@@ -487,6 +488,7 @@ e2e_entries=(
   scripts/ci/println-stringify-e2e.sh
   scripts/ci/multi-file-package-merge-e2e.sh
   scripts/ci/enum-package-order-e2e.sh
+  scripts/ci/module-val-init-e2e.sh
   scripts/ci/jvm-imported-iface-impl-e2e.sh
   scripts/ci/interface-embed-e2e.sh
   scripts/ci/hoisted-callee-cross-package-e2e.sh
@@ -879,6 +881,10 @@ if run_here "scripts/ci/enum-package-order-e2e.sh"; then
   echo "=== scripts/ci/enum-package-order-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/enum-package-order-e2e.sh dotnet jvm
   ran="$ran enum-package-order-e2e"
+fi
+if run_here "scripts/ci/module-val-init-e2e.sh"; then
+  echo "=== scripts/ci/module-val-init-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/module-val-init-e2e.sh dotnet jvm native
 fi
 if run_here "scripts/ci/jvm-imported-iface-impl-e2e.sh"; then
   echo "=== scripts/ci/jvm-imported-iface-impl-e2e.sh ==="

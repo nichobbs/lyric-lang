@@ -7291,7 +7291,7 @@ pub union LPackageItem {
   // J3 M-3: `wire { … }` block — final DI factory class (private static fields,
   // private ctor, `bootstrap()V`, exposed-binding accessors).
   case LPWire(w: LWire)
-  case LPFuncs(funcsClass: String, fns: List[LFunc], staticVals: List[LStaticVal])
+  case LPFuncs(funcsClass: String, fns: List[LFunc], staticVals: List[LStaticVal], initClasses: List[String])
   // B129/B130: async generator function (yield in async func body).
   // Covers Gap-4 (yield only) and Gap-4a (yield + await, bootstrap-synchronous).
   case LPAsyncGenerator(g: LGenFunc)
@@ -7337,7 +7337,12 @@ pub record LPackage {
 }
 
 func lowerFuncsToClass(
-  funcsClass: in String, fns: in List[LFunc], staticVals: in List[LStaticVal], pool: in Pool
+  funcsClass: in String,
+  fns: in List[LFunc],
+  staticVals: in List[LStaticVal],
+  // Binary names of the classes whose static initialisers run before this class's own (D1726).
+  initClasses: in List[String],
+  pool: in Pool,
 ): ClassFile {
   val methods: List[MethodInfo] = newList()
   for fn in fns.toArray() {
@@ -7351,8 +7356,23 @@ func lowerFuncsToClass(
   // keeps branchy initialisers (an init expression containing `if` / `match`)
   // verifiable.  Mirrors the MSIL `.cctor` static-field path.
   val cfFields: List[FieldInfo] = newList()
-  if staticVals.count > 0 {
+  if staticVals.count > 0 or initClasses.count > 0 {
     val clinitInsns: List[LInsn] = newList()
+    // `Class.forName` initialises the named class, so the packages this one imports have their values before it does.
+    val forNameParams: List[JvmType] = newList()
+    forNameParams.add(JRef(className = "java/lang/String"))
+    for cls in initClasses {
+      clinitInsns.add(LPushString(s = cls))
+      clinitInsns.add(
+        LInvokestatic(
+          owner = "java/lang/Class",
+          name = "forName",
+          params = forNameParams,
+          ret = JRef(className = "java/lang/Class")
+        )
+      )
+      clinitInsns.add(LPop)
+    }
     for sv in staticVals.toArray() {
       val fa: List[Attribute] = newList()
       if sv.valType == JVoid {
@@ -7728,8 +7748,8 @@ pub func lowerPackage(pkg: in LPackage, pool: in Pool): List[ClassFile] {
       case LPWire(w) -> {
         result.add(lowerWire(w, pool))
       }
-      case LPFuncs(funcsClass, fns, staticVals) -> {
-        result.add(lowerFuncsToClass(funcsClass, fns, staticVals, pool))
+      case LPFuncs(funcsClass, fns, staticVals, initClasses) -> {
+        result.add(lowerFuncsToClass(funcsClass, fns, staticVals, initClasses, pool))
       }
       case LPAsyncGenerator(g) -> {
         val cfs = lowerAsyncGenerator(g, pool)
