@@ -1,19 +1,14 @@
-//! slice_fastpath_listbacked_dotnet_self_test.l — the `IList` fallback
-//! behind MSIL's typed slice fast paths (#7259, #7342).
+//! slice_fastpath_listbacked_dotnet_self_test.l — the slices MSIL holds as a
+//! `List`, and the host values that must not become one.
 //!
-//! Index reads, `for` iteration and slice copies on MSIL test
-//! whether a `slice[T]` is a genuine CLI `T[]` and otherwise fall back to
-//! `IList`. The self-hosted code generator only ever produces genuine arrays
-//! (see `slice_fastpath_self_test.l`), so this module obtains a real
-//! `List`-backed slice from the BCL: `Enumerable.ToList` over a `string[]`
-//! instantiates as `ToList<object>` and returns a `List<object>`, which the
-//! first case asserts before the others rely on it. Each later case then
-//! drives one fast-path site down its fallback branch.
+//! A slice of records is a `List<object>` behind a `T[]` signature (D1133), so
+//! its index reads, `length`, `for`, `slice`, `concat` and `append` go through
+//! `IList`.  A slice of scalars or strings is always a genuine `T[]`: a host
+//! member that returns another enumerable is copied into one where the value
+//! crosses in (#9272).
 //!
-//! dotnet-only: the extern bindings below are test-only (the same documented
-//! exception `http_server_tests.l` uses for driving the other side of
-//! a boundary), and the representation split they exercise exists only on
-//! MSIL.
+//! dotnet-only: the extern bindings are test-only and the representation exists
+//! only on MSIL.
 //!
 //!   lyric test --target dotnet lyric-compiler/lyric/slice_fastpath_listbacked_dotnet_self_test.l
 @test_module
@@ -24,61 +19,108 @@ import Std.Testing
 
 extern type NetType = "System.Type"
 
-@externTarget("System.Object.GetType")
-func runtimeType(o: in slice[String]): NetType = ()
+record Item {
+  name: String
+}
 
+@externInstance
+@externTarget("System.Object.GetType")
+func itemsRuntimeType(o: in slice[Item]): NetType = ()
+
+@externInstance
+@externTarget("System.Object.GetType")
+func stringsRuntimeType(o: in slice[String]): NetType = ()
+
+@externInstance
 @externTarget("System.Object.ToString")
 func typeName(t: in NetType): String = ()
 
 @externTarget("System.Linq.Enumerable.ToList")
-func toObjectList(xs: in slice[String]): slice[String] = ()
+func toList(xs: in slice[String]): slice[String] = ()
 
 @externStatic
 @externTarget("System.IO.Path.Combine")
 func pathCombine(parts: in slice[String]): String = ""
 
-func listBacked(): slice[String] {
-  toObjectList(["a", "b", "c"])
+func items(): slice[Item] {
+  [Item(name = "a"), Item(name = "b"), Item(name = "c")]
 }
 
-test "the source is List-backed, not an array" {
-  val name = typeName(runtimeType(listBacked()))
+test "a slice of records is List-backed" {
+  val name = typeName(itemsRuntimeType(items()))
   assertTrue(name.startsWith("System.Collections.Generic.List"), "runtime type: " + name)
 }
 
-test "index read falls back to IList" {
-  val xs = listBacked()
-  assertEqual(xs[0], "a", "first")
-  assertEqual(xs[2], "c", "last")
+test "record slice index read and length" {
+  val xs = items()
+  assertEqual(xs[0].name, "a", "first")
+  assertEqual(xs[2].name, "c", "last")
   assertEqualInt(xs.length, 3, "length")
 }
 
-test "for iteration falls back to IList" {
+test "record slice for iteration" {
   var acc = ""
-  for s in listBacked() {
-    acc = acc + s
+  for x in items() {
+    acc = acc + x.name
   }
   assertEqual(acc, "abc", "every element in order")
 }
 
-test "slice copies fall back to the element loop" {
-  val xs = listBacked()
+test "record slice copies" {
+  val xs = items()
   val sub = xs.slice(1, 3)
   assertEqualInt(sub.length, 2, "sub-slice length")
-  assertEqual(sub[0] + sub[1], "bc", "sub-slice elements")
+  assertEqual(sub[0].name + sub[1].name, "bc", "sub-slice elements")
   val both = xs.concat(sub)
   assertEqualInt(both.length, 5, "concat length")
-  assertEqual(both[4], "c", "concat tail")
-  val more = xs.append("d")
-  assertEqual(more[3], "d", "append tail")
-  assertEqual(more[0], "a", "append head")
+  assertEqual(both[4].name, "c", "concat tail")
+  val more = xs.append(Item(name = "d"))
+  assertEqual(more[3].name, "d", "append tail")
+  assertEqual(more[0].name, "a", "append head")
 }
 
-// A closure call's result is typed `object` by the uniform function ABI; a
-// `List`-backed slice it carries must reach a `String[]` parameter as an array.
-test "a List-backed slice returned by a closure reaches a String[] parameter" {
-  val g = { -> listBacked() }
-  assertEqual(pathCombine(g()), "a/b/c", "closure result")
-  val h = { k: String -> toObjectList(["x", k, "z"]) }
-  assertEqual(pathCombine(h("y")), "x/y/z", "closure result with a parameter")
+test "a record slice returned by a closure" {
+  val g = { -> items() }
+  assertEqual(g()[1].name, "b", "closure result")
+}
+
+test "a host List bound to a String slice is a real array (#9272)" {
+  val xs = toList(["a", "b", "c"])
+  assertEqual(typeName(stringsRuntimeType(xs)), "System.String[]", "converted where it crossed in")
+  assertEqual(xs[1], "b", "index")
+  assertEqual(xs.slice(1, 3).concat(xs).append("d")[5], "d", "copies")
+  val g = { -> toList(["x", "y"]) }
+  assertEqual(pathCombine(g()), "x/y", "closure result")
+}
+
+extern type HostEnv = "System.Environment"
+
+// A slice of `T?` is an `object[]`, and is read as one (#9272).
+func countAndJoin(o: in String?): String {
+  val xs: slice[String?] = [o, o]
+  var joined = toString(xs.length)
+  for x in xs {
+    joined = joined + "," + (x ?? "none")
+  }
+  joined + "," + toString(xs.slice(0, 1).length) + "," + toString(xs.concat(xs).length)
+}
+
+test "a slice of T? reads and copies as the object array it is (#9272)" {
+  // No Lyric value converts to `String?` (#10613): the present one comes from the host.
+  HostEnv.SetEnvironmentVariable("LYRIC_SLICE_SELFTEST_9272", "a")
+  assertEqual(
+    countAndJoin(HostEnv.GetEnvironmentVariable("LYRIC_SLICE_SELFTEST_9272")),
+    "2,a,a,1,4",
+    "a present element"
+  )
+  val none: String? = default()
+  assertEqual(countAndJoin(none), "2,none,none,1,4", "a missing element")
+}
+
+@externTarget("System.Linq.Enumerable.ToList")
+func listedNullable(xs: in slice[String]): slice[String?] = ()
+
+test "a host List bound to a slice of T? is a real array (#9272)" {
+  val v = listedNullable(["a", "b"])
+  assertEqual(toString(v.length) + "," + (v[1] ?? "none"), "2,b", "read as an array")
 }

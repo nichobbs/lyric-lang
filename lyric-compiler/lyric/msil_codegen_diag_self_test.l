@@ -710,3 +710,34 @@ test "misplaced predicted tokens are reported" {
   val bad = misplacedTokensMsil(cctx)
   assertEqualInt(bad.count, 4, "each wrong row is reported")
 }
+
+test "F0015: a slice result over a host member returning a map is refused (#9272)" {
+  val src = "package F0015SliceMap\n" + "\n" + "@externStatic\n" +
+    "@externTarget(\"System.Linq.Enumerable.ToDictionary\")\n" +
+    "func asSlice(xs: in slice[String], key: in (String) -> String): slice[String] = ()\n" +
+    "\n" +
+    "func main(): Unit {\n" +
+    "  println(toString(asSlice([\"a\"], { s: String -> s }).length))\n" +
+    "}\n"
+  val diags: List[Diagnostic] = newList()
+  val ok = compileDiag("F0015SliceMap", src, diags)
+  assert(not ok, "the build must fail")
+  assert(diags.count > 0 and diags[0].code == "F0015", "F0015 is reported")
+}
+
+test "F0015: an async slice result over a non-array Task is refused (#9272)" {
+  val src = "package F0015AsyncSlice\n" + "\n" +
+    "extern type Lst = \"System.Collections.Generic.List`1[System.String]\"\n" +
+    "\n" +
+    "@externStatic\n" +
+    "@externTarget(\"System.Threading.Tasks.Task.FromResult\")\n" +
+    "async func listTask(x: in Lst): slice[String] = ()\n" +
+    "\n" +
+    "func main(): Unit {\n" +
+    "  println(\"x\")\n" +
+    "}\n"
+  val diags: List[Diagnostic] = newList()
+  val ok = compileDiag("F0015AsyncSlice", src, diags)
+  assert(not ok, "the build must fail")
+  assert(diags.count > 0 and diags[0].code == "F0015", "F0015 is reported")
+}

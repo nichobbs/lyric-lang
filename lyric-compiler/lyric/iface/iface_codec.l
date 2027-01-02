@@ -47,7 +47,9 @@ pub val ifaceMagic3: Int = 73
 /// (docs/70 §10.2, D1687); a library without them keeps the callee's own check.  Version 20 adds the conversion of a
 /// `T?` to `Option[T]` to the expression encoding (`CvNullableToOption`, D1711).  Version 21 lets a re-export entry name one
 /// declaration (`Package::name`, D1686); an older reader would take such an entry for a package, so it is not read there.
-pub val ifaceFormatVersion: Int = 21
+/// Version 22 encodes nothing new: it marks a `.NET` library as built for the current slice and generic interface method
+/// ABI (D1696), which `Lyric.RestoredPackages.requiredDotnetInterfaceFormat` requires of a library.
+pub val ifaceFormatVersion: Int = 22
 
 /// The version the hashes that decide whether two builds present the same surface are written at, so a newer format
 /// that adds build information does not make every older dependency look changed.  Raise it only with a change to what

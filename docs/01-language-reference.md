@@ -2401,7 +2401,7 @@ A package name comes from one dependency only. Two dependencies (path, workspace
 
 A package's interface records, for each restored dependency its package imports, the dependency's version and a hash of its public surface (its exported declarations, their signatures and contracts; not the compiler that built it, its code or its linkage). A build that restores a dependency whose surface differs from the recorded one warns **W0044**, naming the package, the dependency, both versions and what to do. Any change to the surface warns, an added declaration included, since the recorded surface is compared whole. A dependency that ships in the compiler's own library directory is neither recorded nor checked, and an artifact that records nothing is not checked.
 
-A build consumes a restored library only through its package interface, which must be format 16 or later. A library with no interface, or one written in an older format, fails the build with **I0014**, naming the format found and the one needed: rebuild and republish the library, then restore it.
+A build consumes a restored library only through its package interface, which must be format 22 or later for a `.NET` library (D1696) and format 16 or later for a JVM one. A library with no interface, or one written in an older format, fails the build with **I0014**, naming the format found and the one needed: rebuild and republish the library, then restore it.
 
 Sub-packages live in subdirectories: `account/` is package `Account`, `account/internal/` is package `Account.Internal`. In a project, a sub-package is its own `[project.packages]` entry, and its parent entry's directory leaves the sub-package's directory out; a subdirectory that is no entry of its own holds more files of the parent package.
 
@@ -2802,6 +2802,8 @@ pub func intListAdd(xs: inout IntList, v: in Int): Unit
 If you need a generic list-add wrapper, implement it in Lyric using a kernel-level
 monomorphised helper and expose a generic Lyric function that delegates to the
 concrete helper.
+
+**Slices at the host boundary (`--target dotnet`).** A `slice[T]` of scalars or strings is always a CLR `T[]`. When an `@externTarget` wrapper declares one over a member that returns another enumerable (`List<T>`, a lazy sequence), or a generic host type writes one through `out`, the elements are copied into a new array. Where the value cannot be copied or there is no point to copy it (a map or a non-enumerable, an `async` result, an `Option[slice[T]]` result, an `out` parameter of a non-generic member), the build is **F0015**.
 
 **Nullable BCL returns → `Option[T]` (D107).**  Many BCL methods return a
 nullable reference (e.g. `System.Environment.GetEnvironmentVariable: string?`,

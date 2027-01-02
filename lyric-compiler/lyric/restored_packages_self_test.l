@@ -227,6 +227,25 @@ test "a format-15 library records no imports, so it is refused (I0014)" {
   }
 }
 
+// D1696: a .NET library needs format 22; a JVM library and a shipped assembly need only format 16.
+func checkedAt(version: in Int, need: in Int): String {
+  val entries: List[InterfaceEntry] = newList()
+  entries.add(InterfaceEntry(packageName = "P", bytes = interfaceImage(version)))
+  val declared: List[String] = newList()
+  match checkedArtifacts("lib.dll", declared, entries, need) {
+    case Ok(_) -> ""
+    case Err(e) -> errorMessage(e)
+  }
+}
+
+test "a .NET library built before format 22 is refused (I0014, D1696)" {
+  val msg = checkedAt(21, requiredDotnetInterfaceFormat)
+  assertTrue(Str.contains(msg, "I0014"), msg)
+  assertTrue(Str.contains(msg, "interface format 21, need 22"), msg)
+  assertEqual(checkedAt(22, requiredDotnetInterfaceFormat), "", "the current format is read")
+  assertEqual(checkedAt(21, requiredInterfaceFormat), "", "a shipped assembly or JAR keeps the older minimum")
+}
+
 // D1573: a consumer takes a package's version from its interface; the legacy contract entry is never read.
 test "the version of a format-16 library is read from its interface (D1573)" {
   val dir = Path.join(Environment.getVarOrDefault("TMPDIR", "/tmp"), "lyric-d1573-self-test")

@@ -237,3 +237,62 @@ test "a single-dimensional array alias keeps its array type in an @externTarget 
   assertEqualInt(streamReadInto(s, bytes, 0, 1), 1, "Stream.Read takes the byte[]")
   assertEqualInt(byteArrayAt(bytes, 0).toInt(), 7, "the read wrote into the array")
 }
+
+extern type IoPath = "System.IO.Path"
+
+@externTarget("System.Linq.Enumerable.ToList")
+func listAsSlice(xs: in slice[String]): slice[String] = ()
+
+@externStatic
+@externTarget("System.Linq.Enumerable.Distinct")
+func distinctStrings(xs: in slice[String]): slice[String] = ()
+
+@externStatic
+@externTarget("System.IO.Path.Combine")
+func combineParts(parts: in slice[String]): String = ""
+
+test "a slice wrapper over a member returning List<T> returns a real array (#9272)" {
+  assertEqual(combineParts(listAsSlice(["a", "b", "c"])), "a/b/c", "passed to a string[] parameter")
+  val bound = listAsSlice(["d", "e"])
+  assertEqual(IoPath.Combine(bound), "d/e", "passed to a host call after binding")
+  val viaClosure = { -> listAsSlice(["f", "g"]) }
+  assertEqual(combineParts(viaClosure()), "f/g", "returned by a closure")
+}
+
+test "a slice wrapper over a lazy host enumerable returns a real array (#9272)" {
+  val r = distinctStrings(["a", "b", "a"])
+  assertEqualInt(r.length, 2, "length")
+  assertEqual(r[0] + r[1], "ab", "elements")
+}
+
+extern type StringList = "System.Collections.Generic.List`1[System.String]"
+
+extern type StringQueue[T] = "System.Collections.Concurrent.ConcurrentQueue`1"
+
+extern type PsiT = "System.Diagnostics.ProcessStartInfo"
+
+@externStatic
+@externTarget("System.Linq.Enumerable.ToList")
+func stringListOf(xs: in slice[String]): StringList = ()
+
+@externInstance
+@externTarget("System.Collections.Concurrent.ConcurrentQueue`1.TryDequeue")
+func queuePop(q: in StringQueue[StringList], v: out slice[String]): Bool = ()
+
+@externInstance
+@externTarget("System.Diagnostics.ProcessStartInfo.get_ArgumentList")
+func argumentList(p: in PsiT): slice[String] = ()
+
+test "an out slice over a host List is a real array (#9272)" {
+  val q: StringQueue[StringList] = StringQueue.new()
+  q.Enqueue(stringListOf(["p", "q"]))
+  var v: slice[String] = []
+  assert(queuePop(q, v), "dequeued")
+  assertEqual(combineParts(v), "p/q", "passed to a string[] parameter")
+}
+
+test "a property returning a host collection is a real array (#9272)" {
+  val args = argumentList(PsiT.new())
+  assertEqualInt(args.length, 0, "an empty Collection<string> is an empty array")
+  assertEqual(combineParts(args), "", "passed to a string[] parameter")
+}

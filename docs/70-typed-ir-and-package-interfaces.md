@@ -1321,7 +1321,7 @@ The acceptance measure for the incremental-build gains of phases 2 to 5 is `scri
 | I0010 | a backend's linkage writer cannot read back the interface it was handed, cannot write the table into it, or (JVM) cannot parse the class file it emitted (D1550) |
 | I0011 | the interface declares more overloads of one name and arity than the backend emitted methods; the overload with none has no entry (D1550) |
 | I0013 | a restored artifact's package interface does not match its self-hash: it is corrupted or was edited (D1558) |
-| I0014 | a restored library's package interface is missing or older than format 16: it was built by an older lyric; rebuild and republish it, then restore (D1565) |
+| I0014 | a restored library's package interface is missing or older than the required format (22 for `.NET`, 16 for the JVM): it was built by an older lyric; rebuild and republish it, then restore (D1565, D1696) |
 | W0033 | retired (D311): a name reached only through a whole import of a package that is not re-exported, the warning mode of §4.3's D141 change; such a name is now T0020 |
 | T0224 | cannot infer a type argument; write it explicitly |
 | T0219 | a name a file sees only through a sibling file's import (§4.1; the warning `W0032` until D300) |

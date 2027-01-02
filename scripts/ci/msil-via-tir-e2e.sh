@@ -846,3 +846,28 @@ grep -q "error\[T0119\].*no static method 'noSuchStatic' of System.Math takes 1 
   exit 1
 }
 echo "unknown host static call: T0119"
+
+# An `Option` slice over a host member that returns a `List` has no place to convert the value: F0015 (#9272).
+cat > "$work/optslice.l" <<'LYRIC'
+package OptSlice
+
+import Std.Core
+
+@externStatic
+@externTarget("System.Linq.Enumerable.ToList")
+func asSlice(xs: in slice[String]): Option[slice[String]] = None
+
+func main(): Unit {
+  println(toString(isSome(asSlice(["a"]))))
+}
+LYRIC
+if "$lyric_bin" build --target dotnet "$work/optslice.l" -o "$work/optslice.dll" > "$work/optslice.log" 2>&1; then
+  echo "::error::an Option slice over a host List was built"
+  exit 1
+fi
+grep -q "error\[F0015\].*needs a member that returns an array" "$work/optslice.log" || {
+  echo "::error::an Option slice over a host List was not reported as F0015"
+  cat "$work/optslice.log"
+  exit 1
+}
+echo "Option slice over a host List: F0015"

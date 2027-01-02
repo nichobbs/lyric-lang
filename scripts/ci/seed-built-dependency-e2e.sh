@@ -3,13 +3,14 @@
 # seed-built-dependency-e2e.sh — a current consumer of a library the stage-0
 # seed built (#10332, D1565).
 #
-# A library is consumed only when its package interface has the required format
-# (`Lyric.RestoredPackages.requiredInterfaceFormat`, 16):
+# A `.NET` library is consumed only when its package interface has the required
+# format (`Lyric.RestoredPackages.requiredDotnetInterfaceFormat`, 22, D1696):
 #
-#   - a seed that writes it: a field default that is not a literal
-#     (`= newList()`) is taken from the seed's interface;
-#   - an older seed: the build of the consumer fails with I0014, naming the
-#     format the seed wrote.
+#   - built by the current compiler: a field default that is not a literal
+#     (`= newList()`) is taken from the library's interface;
+#   - built by a seed that writes the required format: the same;
+#   - built by an older seed: the build of the consumer fails with I0014, naming
+#     the format the seed wrote.
 #
 # The seed is `.bootstrap/stage0/lyric`, acquired with `bootstrap.sh --stage 0`
 # when it is not there.
@@ -70,22 +71,36 @@ func main(): Unit {
   println(toString(r.xs.count))
 }
 EOF2
-"$seed" build --manifest "$work/SeedLib/lyric.toml" >/dev/null
-lib="$(find "$work/SeedLib/bin" -name SeedLib.dll | head -1)"
-format="$("$seed" interface dump "$lib" | sed -n '1s/.*(format \([0-9]*\)).*/\1/p')"
-[ -n "$format" ] || { echo "::error::no interface format in the seed's dump of $lib"; exit 1; }
-if [ "$format" -ge 16 ]; then
+# Builds the consumer against the library as built, runs it, and checks the default taken from the interface.
+consume() { # who built the library
   "$lyric_bin" build --manifest "$work/SeedApp/lyric.toml" >/dev/null
+  local app out
   app="$(find "$work/SeedApp/bin" -name SeedApp.dll | head -1)"
   out="$(cd "$(dirname "$app")" && dotnet SeedApp.dll)"
-  [ "$out" = "0" ] || { echo "::error::seed-built default: expected 0, got '$out'"; exit 1; }
-  echo "seed-built dependency: the non-literal default is taken (format $format)"
+  [ "$out" = "0" ] || { echo "::error::$1-built default: expected 0, got '$out'"; exit 1; }
+  echo "$1-built dependency: the non-literal default is taken"
+}
+
+interface_format() { # compiler assembly
+  "$1" interface dump "$2" | sed -n '1s/.*(format \([0-9]*\)).*/\1/p'
+}
+
+"$lyric_bin" build --manifest "$work/SeedLib/lyric.toml" >/dev/null
+consume current
+
+rm -rf "$work/SeedLib/bin" "$work/SeedApp/bin"
+"$seed" build --manifest "$work/SeedLib/lyric.toml" >/dev/null
+lib="$(find "$work/SeedLib/bin" -name SeedLib.dll | head -1)"
+format="$(interface_format "$seed" "$lib")"
+[ -n "$format" ] || { echo "::error::no interface format in the seed's dump of $lib"; exit 1; }
+if [ "$format" -ge 22 ]; then
+  consume seed
 else
   if "$lyric_bin" build --manifest "$work/SeedApp/lyric.toml" >"$work/app.log" 2>&1; then
     echo "::error::a library with interface format $format was consumed"
     exit 1
   fi
-  grep -q "I0014.*interface format $format, need 16" "$work/app.log" ||
+  grep -q "I0014.*interface format $format, need 22" "$work/app.log" ||
     { echo "::error::expected I0014 naming format $format:"; cat "$work/app.log"; exit 1; }
   echo "seed-built dependency: a format-$format library is refused with I0014"
 fi
