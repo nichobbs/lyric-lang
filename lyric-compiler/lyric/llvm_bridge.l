@@ -6085,7 +6085,7 @@ func emptyPruneIndex(): PruneIndex {
 }
 
 func noRecvClasses(): Map[Int, String] {
-  val m: Map[String, String] = newMap()
+  val m: Map[Int, String] = newMap()
   m
 }
 
