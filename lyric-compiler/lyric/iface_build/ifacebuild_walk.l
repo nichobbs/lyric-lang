@@ -16,7 +16,7 @@ import Std.Collections
 import Std.String as Str
 import Std.Path as Path
 import Lyric.Lexer
-import Lyric.CallsiteExpand.{isCallerEntryName, isPreEntryName}
+import Lyric.CallsiteExpand.{callerName, isCallerEntryName, isPreEntryName}
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr, TSymEntry}
@@ -1287,7 +1287,13 @@ func recordableBodies(it: in DefPathInterner, bodies: in Map[String, IfBody]): M
 pub val hiddenExportRounds: Int = 64
 
 func isCallsiteEntry(name: in String): Bool {
-  isCallerEntryName(name)
+  isCallerEntryName(name) or isDottedCallerEntry(name)
+}
+
+// `T.__lyric_at_m`, the position-taking entry of a woven dot-named function `T.m`.
+func isDottedCallerEntry(name: in String): Bool {
+  val at = indexOfDot(name)
+  at > 0 and name.substring(at + 1, name.length - at - 1).startsWith(callerName(""))
 }
 
 // The private functions and `val`s a consumer evaluates: those a carried body, default or generic contract
@@ -1311,7 +1317,7 @@ func addHiddenExports(
   val entryKeys: List[String] = newList()
   for it in file.items {
     match it.kind {
-      case IFunc(fd) -> if not isSome(it.visibility) and not isSome(fd.visibility) and indexOfDot(fd.name) < 0 and isSome(fd.body) {
+      case IFunc(fd) -> if not isSome(it.visibility) and not isSome(fd.visibility) and (indexOfDot(fd.name) < 0 or isDottedCallerEntry(fd.name)) and isSome(fd.body) {
         if not annotationNamed(fd.annotations, "externTarget") {
           val key = defPathKey(funcDefPath(pkg, fd.name, fd.params))
           priv.add(key, it)

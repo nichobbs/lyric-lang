@@ -213,7 +213,7 @@ package WhereLib
 import Std.Core
 
 aspect Where {
-  matches: name in { whereFrom }
+  matches: name in { whereFrom, whereOf, Box.tell }
   around(args) -> ret {
     ret = match call.caller {
       case Some(at) -> at.file + ":" + toString(at.line)
@@ -223,6 +223,18 @@ aspect Where {
 }
 
 pub func whereFrom(): String {
+  "no caller"
+}
+
+pub func whereOf[T](value: in T): String {
+  "no caller"
+}
+
+pub record Box {
+  pub size: Int
+}
+
+pub func Box.tell(self: in Box): String {
   "no caller"
 }
 LYRIC
@@ -237,13 +249,16 @@ func main(): Unit {
   println(whereFrom())
   val f: () -> String = whereFrom
   println(f())
+  println(whereOf(1))
+  println(whereOf("a"))
+  println(Box(size = 1).tell())
 }
 LYRIC
 "$lyric_bin" build --manifest "$work/where/lyric.toml" >/dev/null
 "$lyric_bin" build --manifest "$work/whereapp/lyric.toml" -o "$work/whereout/WhereApp.dll" >/dev/null
 cp "$work/where/bin/WhereLib.dll" "$work/whereout/"
 got="$(cd "$work/whereout" && dotnet exec WhereApp.dll)"
-want=$'main.l:7\nno caller'
+want=$'main.l:7\nno caller\nmain.l:10\nmain.l:11\nmain.l:12'
 [ "$got" = "$want" ] || { echo "::error::call.caller across packages: got '$got', want '$want'"; exit 1; }
 
 # What a consumer evaluates may read the library's private `val`s and call its private functions: defaults, generic

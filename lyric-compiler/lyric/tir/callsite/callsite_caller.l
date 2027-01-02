@@ -55,7 +55,7 @@ func collectCallerEntries(it: in DefPathInterner, pkgs: in List[PackageBuild]): 
 }
 
 // The entry of a compiled library's function, from its interface: the function's own signature, with the position
-// ahead of it.  A generic function has none: its instances carry the forwarder.
+// ahead of it.  A generic function's entry is generic too, and the redirect keeps the call's type arguments.
 func restoredCallerEntry(
   c: in Ctx,
   it: in DefPathInterner,
@@ -81,9 +81,6 @@ func restoredCallerEntry(
     case Some(e) -> match e.sig { case Some(s) -> s; case None -> return None }
     case None -> return None
   }
-  if sig.typeParamCount > 0 {
-    return None
-  }
   val params: List[TParamTy] = newList()
   params.add(TParamTy(mode = TMIn, ty = tyString()))
   params.add(TParamTy(mode = TMIn, ty = tyInt()))
@@ -91,7 +88,7 @@ func restoredCallerEntry(
   for p in sig.params {
     params.add(p)
   }
-  restoredEntry(it, restored, pkg, callerName(plain), 0, params, sig.ret, sig.isAsync)
+  restoredEntry(it, restored, pkg, callerName(plain), sig.typeParamCount, params, sig.ret, sig.isAsync)
 }
 
 // The arguments that carry the position of `e`: the file's name (no directory, so a build does not depend on where it
