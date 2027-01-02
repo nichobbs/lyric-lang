@@ -3025,7 +3025,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Val {
       popRefScope(c)
       v
     }
-    case XShort(op, l, r) -> match op { case ShCoalesce -> lowerCoalesce(c, e, l, r); case _ -> lowerShort(c, op, l, r) }
+    case XShort(op, l, r) -> match op { case ShCoalesce -> lowerCoalesce(c, l, r); case _ -> lowerShort(c, op, l, r) }
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value, e.span)
     case XMatch(scrut, arms, exhaustive) -> lowerMatch(c, e, scrut, arms, exhaustive)
     case XInterp(parts) -> lowerInterp(c, parts)
@@ -9231,9 +9231,9 @@ func lowerIf(c: in LCtx, e: in TExpr, cond: in TExpr, t: in TExpr, el: in Option
   }
 }
 
-/// `a ?? b` over a `T?`: `a` when it is not `null` (unboxed when the result is a value `T`), else `b`.  Either way
+/// `a ?? b` over a `T?`: `a` when it is not `null` (unboxed when `T` is a value type), else `b`.  Either way
 /// the result is owned.
-func lowerCoalesce(c: in LCtx, e: in TExpr, l: in TExpr, r: in TExpr): Val {
+func lowerCoalesce(c: in LCtx, l: in TExpr, r: in TExpr): Val {
   val lv = borrow(c, lowerExpr(c, l))
   if not isRefN(lv.ty) {
     return unsupported(c, "a coalescing operator over " + renderTy(l.ty))
@@ -9245,10 +9245,9 @@ func lowerCoalesce(c: in LCtx, e: in TExpr, l: in TExpr, r: in TExpr): Val {
   val endL = newLabel(c, "coalesce.end")
   c.insns.add(NCondBr(cond = NLocal(name = missing), thenLabel = noneL, elseLabel = presentL))
   startBlock(c, presentL)
-  // `a ?? b` with `b` a `T?` too keeps the box; with a `T`, the value is read out of it.
-  val keepsNullable = match e.ty { case TNullable(_) -> true; case _ -> false }
+  // A value `T?` is read out of its box (`b` is a `T`, T0035).
   val kept = match nullableBoxLayout(c.env, l.ty) {
-    case Some(lay) -> if keepsNullable { own(c, lv) } else { own(c, loadTupleElem(c, lay, lv.value, 0)) }
+    case Some(lay) -> own(c, loadTupleElem(c, lay, lv.value, 0))
     case None -> own(c, lv)
   }
   val keptEnd = curBlock(c)

@@ -137,8 +137,6 @@ test "a present scalar value is Some, and `??` gives it" {
   assertEqual(everyInt(hostInteger("lyric.selftest.absent")), "none|none|7", "an absent one")
 }
 
-// A nullable scalar has no native form yet (#10629).
-@cfg(not(target = "native"))
 func shownInt(o: in Option[Int]): String {
   match o {
     case Some(n) -> "some " + toString(n)
@@ -146,13 +144,11 @@ func shownInt(o: in Option[Int]): String {
   }
 }
 
-@cfg(not(target = "native"))
 func everyInt(o: in Int?): String {
   val a = o.toOption()
   shownInt(o) + "|" + shownInt(a) + "|" + toString(o ?? 7)
 }
 
-@cfg(not(target = "native"))
 test "a missing scalar value is None, and `??` gives the fallback" {
   val missing: Int? = default()
   assertEqual(everyInt(missing), "none|none|7", "a nullable scalar")
