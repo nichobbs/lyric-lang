@@ -1,7 +1,7 @@
 //! jvm/codegen/06_items.l — Jvm.Codegen: function/record/union lowering and package entry.
 //!
 //! Part of the Jvm.Codegen package (split from codegen.l; see docs/44 J0).
-//! lowerFuncDecl/lowerRecordDecl/lowerUnionDecl, makeFuncCtx helpers, async-generator
+//! lowerFuncDecl/lowerUnionDecl, makeFuncCtx helpers, async-generator
 //! synthesis, IImpl pre-pass helpers, and the codegenPackage entry point.
 package Jvm.Codegen
 
@@ -307,25 +307,6 @@ func drainTirEmitted(
   while pending.helpers.count > 0 {
     pending.helpers.removeAt(pending.helpers.count - 1)
   }
-}
-
-/// The instance method `fn` of the record `recordName` lowered from the typed IR, tried BEFORE the AST lowering (docs/70 phase 4b part 21,
-/// D1125): the descriptor is `lowerRecordMethod`'s own derivation, made without lowering the body, so a body the typed IR takes is never lowered
-/// from the AST (whose generic calls have no specialised copy once the AST monomorphiser is skipped).  None when the AST lowering is to run.
-func tirFirstRecordMethod(
-  tir: in List[TirLower.TirUnitInput],
-  env: in TirLower.TirLowerEnv,
-  headers: in JvmHeaders,
-  recordName: in String,
-  fn: in FunctionDecl,
-  pkgName: in String,
-): Option[LFunc] {
-  if tir.count == 0 {
-    return None
-  }
-  val cls = pkgName + "/" + recordName
-  val types = memberSigTypes(Some(value = headers), pkgName, cls, fn.name, Some(value = fn), fn.params, 0)
-  TirLower.tirTryMethod(tir[0], env, recordName, fn.name, fn.name, types.params, types.ret, false)
 }
 
 /// The class the members of `decl` belong to: the target's own class, or for another package's type the holder
@@ -637,42 +618,31 @@ func recordComparesByFieldsJvm(decl: in TTypeDecl): Bool {
   }
 }
 
-pub func lowerRecordDecl(
-  decl: in RecordDecl,
-  header: in JvmHeaderType,
+// The class of a record or exposed record (docs/70 phase 4b): its fields, then the methods its declaration gives a body
+// (D1125: lowered from the typed IR), then those of the `impl` blocks for it (`implMethods`), and the structural
+// `equals`/`hashCode` overrides.  A method is a true instance method (slot 0 = `this`), so that `rec.m(args)` is an
+// `invokevirtual` (#2865); it takes the descriptor every call of it takes (`jvmMethodCall`), where the record's type
+// parameters are `Object`.  The record's `<init>` is synthesised from the fields by `Jvm.Lowering.lowerRecord`.
+func recordClassFromDecl(
+  h: in JvmHeaderType,
   headers: in JvmHeaders,
   pkgName: in String,
-  caseFields: in Map[String, List[JvmCaseField]],
-  autoFfi: in AutoFfiCtx,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
+  ifaces: in List[String],
+  implMethods: in List[LFunc],
+  // #6596: field names the whole-build write-safety audit found written through a shape V0015 doesn't resolve; see
+  // `Msil.Codegen.lowerRecordMsil` and `Lyric.ModeChecker.computeFieldLockSafetyForBuild`.  Empty when the caller never
+  // ran the audit, so an un-audited caller locks every non-`var` field.
+  unsafeFieldLockNames: in Map[String, Bool],
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-  // #6596: field NAMES the whole-build write-safety audit found written
-  // through a shape V0015 doesn't resolve — see `Msil.Codegen.lowerRecordMsil`'s
-  // matching comment and `Lyric.ModeChecker.computeFieldLockSafetyForBuild`'s
-  // doc comment for the full rationale.  Empty when the caller never ran the
-  // audit, so an un-audited caller locks every non-`var` field exactly as
-  // before this fix.
-  unsafeFieldLockNames: in Map[String, Bool],
-  // The unit's typed IR and its lowering environment (zero or one of each): a method the typed IR takes is not lowered from the AST (D1125).
-  tir: in List[TirLower.TirUnitInput] = newList(),
-  tirEnvs: in List[TirLower.TirLowerEnv] = newList(),
 ): LRecord {
-  val className = pkgName + "/" + decl.name
-  // Generic type params erase to `Object` (docs/44 M-1 / Q-J001) so a `T`-typed
-  // field on a generic record (e.g. `Box[T] { value: T }`) is declared `Object`.
-  val tps = genericParamNames(decl.generics)
-
   val fields: List[LField] = newList()
-  for f in header.decl.fields {
-    // A non-`var` field additionally gets ACC_FINAL (0x0010, issue #1815 part 2a): the JVM verifier then rejects
-    // any `putfield` outside this class's own `<init>`, backstopping the mode checker's V0015 diagnostic (see
-    // `Msil.Codegen.lowerRecordMsil`'s twin for the safety rationale, D-progress-706).  #6596: a field the
-    // whole-build write-safety audit could not vouch for is also left unlocked rather than risk a `putfield` the
-    // verifier rejects with `IllegalAccessError`.
+  for f in h.decl.fields {
+    // A non-`var` field additionally gets ACC_FINAL (0x0010, issue #1815 part 2a): the JVM verifier then rejects any
+    // `putfield` outside this class's own `<init>`, backstopping the mode checker's V0015 diagnostic (D-progress-706).
+    // A field the write-safety audit could not vouch for is left unlocked (#6596).
     val skipLock = f.mutable or unsafeFieldLockNames.containsKey(f.name)
     fields.add(
       LField(
@@ -682,50 +652,51 @@ pub func lowerRecordDecl(
       )
     )
   }
-
-  // The record's `<init>(field…)V` constructor is synthesised from the field
-  // list by `Jvm.Lowering.lowerRecord` (LRecord → ClassFile); it is NOT added
-  // here, otherwise the class would carry two identical `<init>` methods
-  // (ClassFormatError "Duplicate method <init>" at load).
   val methods: List[LFunc] = newList()
-
-  // Lower any RMFunc members as true non-static instance methods (slot 0 =
-  // `this`, flags 0x0001).  A record method call `rec.m(args)` lowers to
-  // `invokevirtual <recordClass>.m` at the call site, so emitting them static (as a top-level `func`) makes the JVM
-  // reject the call ("Expecting non-static method") (#2865).  `lowerRecordMethod`
-  // sets `selfClass` so bare field references resolve through `this`, and erases
-  // the record's generic type params to `Object` in the descriptor (docs/44 J4).
-  // A body-less RMFunc signature is skipped (records carry no abstract methods).
-  // Lambdas inside a record method still register their synthesised closure
-  // inner class into the package-shared accumulator (#2864) via the threaded
-  // `closureAcc`.
-  var mi = 0
-  while mi < decl.members.count {
-    match decl.members[mi] {
-      case RMFunc(fn) -> {
-        match fn.body {
-          case Some(b) -> {
-            val taken = if tirEnvs.count > 0 {
-              tirFirstRecordMethod(tir, tirEnvs[0], headers, decl.name, fn, pkgName)
-            } else {
-              None
-            }
-            match taken {
-              case Some(f) -> methods.add(f)
-              case None -> noteNoTirLowering(tir, decl.name, fn.name)
-            }
-          }
-          case None -> ()
-        }
-      }
-      case _ -> {
-      }
+  for m in h.decl.members {
+    if not m.hasBody {
+      continue
     }
-    mi = mi + 1
+    match tirMethodOfDecl(headers, h, m, tir, tirEnv) {
+      case Some(f) -> methods.add(f)
+      case None -> noteNoTirLowering(tir, h.decl.name, m.name)
+    }
+    drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
   }
-
-  LRecord(className = className, fields = fields, methods = methods, implementsIfaces = newList())
+  for f in implMethods.toArray() {
+    methods.add(f)
+  }
+  appendDeriveOverridesJvm(methods, h.cls, fields, h.decl, usedRuntimeHelpers)
+  LRecord(className = h.cls, fields = fields, methods = methods, implementsIfaces = ifaces)
 }
+
+// The member `m` of the type `h` lowered from the typed IR, with the descriptor every call of it takes.  None when the
+// typed IR does not lower it; the unit's census says why.
+func tirMethodOfDecl(
+  headers: in JvmHeaders,
+  h: in JvmHeaderType,
+  m: in TMemberDecl,
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
+): Option[LFunc] {
+  if tir.count == 0 {
+    return None
+  }
+  val types = declaredMethodTypes(headers, h, m)
+  TirLower.tirTryMethod(tir[0], tirEnv, h.decl.name, m.name, m.name, types.params, types.ret, false)
+}
+
+// The descriptor of the member `m` of the type `h` (`jvmMethodCall`), reporting J031 when the build declares none.
+func declaredMethodTypes(headers: in JvmHeaders, h: in JvmHeaderType, m: in TMemberDecl): JvmSigTypes {
+  match jvmMethodCall(headers, m.sym.id, h.cls, m.name, m.params.count) {
+    case Some(call) -> call.types
+    case None -> {
+      headers.sigs.errors.add("error[J031]: the typed IR declares no signature for " + h.cls + "#" + m.name)
+      placeholderSigTypes(m.params.count)
+    }
+  }
+}
+
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §10. Union lowering.
@@ -1175,7 +1146,7 @@ func buildWire(
   }
 }
 
-// A `wire`, `config` or interface of the file that the typed IR does not carry (it did not build) is a build error, not a class
+// A `wire`, `config`, record or interface of the file that the typed IR does not carry (it did not build) is a build error, not a class
 // left out of the jar.
 func noteMissingDecls(
   tir: in List[TirLower.TirUnitInput],
@@ -1187,6 +1158,12 @@ func noteMissingDecls(
     match item.kind {
       // Panics (J028) when the type has no declaration.
       case IInterface(decl) -> {
+        val _ = jvmHeaderOfClass(headers, pkgName + "/" + decl.name)
+      }
+      case IRecord(decl) -> {
+        val _ = jvmHeaderOfClass(headers, pkgName + "/" + decl.name)
+      }
+      case IExposedRec(decl) -> {
         val _ = jvmHeaderOfClass(headers, pkgName + "/" + decl.name)
       }
       case IWire(decl) -> {
@@ -1307,23 +1284,13 @@ func addInterfaceClasses(
         val concreteFuncs: List[LFunc] = newList()
         val emptyAttrs: List[Attribute] = newList()
         for m in h.decl.members {
-          val types = match jvmMethodCall(headers, m.sym.id, h.cls, m.name, m.params.count) {
-            case Some(call) -> call.types
-            case None -> {
-              headers.sigs.errors.add("error[J031]: the typed IR declares no signature for " + h.cls + "#" + m.name)
-              placeholderSigTypes(m.params.count)
-            }
-          }
+          val types = declaredMethodTypes(headers, h, m)
           if not m.hasBody {
             abstractMethods.add(
               makeMethodInfo(ACC_PUBLIC + ACC_ABSTRACT, m.name, buildDescriptor(types.params, types.ret), emptyAttrs)
             )
           } else {
-            val lowered: Option[LFunc] = if tir.count == 0 {
-              None
-            } else {
-              TirLower.tirTryMethod(tir[0], tirEnv, h.decl.name, m.name, m.name, types.params, types.ret, false)
-            }
+            val lowered = tirMethodOfDecl(headers, h, m, tir, tirEnv)
             drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
             match lowered {
               case Some(f) -> concreteFuncs.add(f)
@@ -5124,7 +5091,7 @@ func implsOfClass(
   }
 }
 
-// The classes of the unions, enums, distinct types and opaque types the package declares, from their typed
+// The classes of the records, unions, enums, distinct types and opaque types the package declares, from their typed
 // declarations (docs/70 phase 4, #8894).  An `impl` whose target is a union is held by the sealed interface: it
 // extends the implemented interface and holds the methods as default methods, which every case class inherits
 // (#9470).  An opaque type with no body (`opaque type X`) has no fields to wrap and no class.
@@ -5134,6 +5101,10 @@ func addTypeDeclClasses(
   implEntries: in List[ImplEntry],
   usedRuntimeHelpers: in List[String],
   items: in List[LPackageItem],
+  unsafeFieldLockNames: in Map[String, Bool],
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
+  closureAcc: in List[LClosure],
 ): Unit {
   for h in headers.all {
     if h.pkg != pkgName {
@@ -5143,6 +5114,22 @@ func addTypeDeclClasses(
     val methods: List[LFunc] = newList()
     implsOfClass(implEntries, h.cls, ifaces, methods)
     match h.decl.kind {
+      case TdRecord(_, _, _) -> items.add(
+        LPRecord(
+          rec = recordClassFromDecl(
+            h,
+            headers,
+            pkgName,
+            ifaces,
+            methods,
+            unsafeFieldLockNames,
+            tir,
+            tirEnv,
+            closureAcc,
+            usedRuntimeHelpers
+          )
+        )
+      )
       case TdUnion -> {
         markKeyEqHelpers(usedRuntimeHelpers)
         val su = lowerUnionDecl(h, headers, pkgName)
@@ -5180,7 +5167,7 @@ pub func codegenPackageWithSigs(
   autoFfi: in AutoFfiCtx,
   // The declarations of every type of the build (see `jvm/codegen/07_headers.l`).
   headers: in JvmHeaders,
-  // #6596: see `lowerRecordDecl`'s matching parameter doc comment.
+  // #6596: see `recordClassFromDecl`'s matching parameter doc comment.
   unsafeFieldLockNames: in Map[String, Bool],
   // docs/70 phase 4b (D930): the package's built TIR, empty unless `--via-tir` asked for it.
   tir: in List[TirLower.TirUnitInput] = newList(),
@@ -5363,7 +5350,7 @@ pub func codegenPackageWithSigs(
     pi = pi + 1
   }
 
-  addTypeDeclClasses(headers, pkgName, implEntries, usedRuntimeHelpers, items)
+  addTypeDeclClasses(headers, pkgName, implEntries, usedRuntimeHelpers, items, unsafeFieldLockNames, tir, tirEnv, closureAcc)
 
   var i = 0
   while i < file.items.count {
@@ -5469,123 +5456,10 @@ pub func codegenPackageWithSigs(
           }
         }
       }
-      case IRecord(decl) -> {
-        // Look up any IImpl entries for this type and inject interfaces + methods.
-        val className = pkgName + "/" + decl.name
-        val ifaces: List[String] = newList()
-        val implFuncs: List[LFunc] = newList()
-        var ei = 0
-        while ei < implEntries.count {
-          if implEntries[ei].targetClass == className {
-            ifaces.add(implEntries[ei].ifaceClass)
-            val ms = implEntries[ei].methods
-            var mi3 = 0
-            while mi3 < ms.count {
-              implFuncs.add(ms[mi3])
-              mi3 = mi3 + 1
-            }
-          }
-          ei = ei + 1
-        }
-        val recHeader = jvmHeaderOfClass(headers, className)
-        val baseRec = lowerRecordDecl(
-          decl,
-          recHeader,
-          headers,
-          pkgName,
-          caseFields,
-          autoFfi,
-          moduleVals,
-          configFieldTypes,
-          opaqueTypes,
-          closureAcc,
-          usedRuntimeHelpers,
-          importsStdString,
-          unsafeFieldLockNames,
-          tir,
-          [tirEnv]
-        )
-        val mergedMethods: List[LFunc] = newList()
-        for fn in baseRec.methods.toArray() {
-          mergedMethods.add(fn)
-        }
-        drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
-        for fn in implFuncs.toArray() {
-          mergedMethods.add(fn)
-        }
-        appendDeriveOverridesJvm(mergedMethods, baseRec.className, baseRec.fields, recHeader.decl, usedRuntimeHelpers)
-        items.add(
-          LPRecord(
-            rec = LRecord(
-              className = baseRec.className,
-              fields = baseRec.fields,
-              methods = mergedMethods,
-              implementsIfaces = ifaces
-            )
-          )
-        )
-      }
-      case IExposedRec(decl) -> {
-        // Same impl-injection logic as `IRecord` (#900): `impl Trait
-        // for ExposedRec { … }` blocks targeting an exposed-record
-        // type must inject `implements` clauses + method bodies into
-        // the emitted ClassFile, otherwise the record carries the
-        // declared interface only in source-level AST and the JVM
-        // verifier rejects dispatch through `Trait`-typed slots.
-        val className = pkgName + "/" + decl.name
-        val ifaces: List[String] = newList()
-        val implFuncs: List[LFunc] = newList()
-        var ei = 0
-        while ei < implEntries.count {
-          if implEntries[ei].targetClass == className {
-            ifaces.add(implEntries[ei].ifaceClass)
-            val ms = implEntries[ei].methods
-            var mi3 = 0
-            while mi3 < ms.count {
-              implFuncs.add(ms[mi3])
-              mi3 = mi3 + 1
-            }
-          }
-          ei = ei + 1
-        }
-        val recHeader = jvmHeaderOfClass(headers, className)
-        val baseRec = lowerRecordDecl(
-          decl,
-          recHeader,
-          headers,
-          pkgName,
-          caseFields,
-          autoFfi,
-          moduleVals,
-          configFieldTypes,
-          opaqueTypes,
-          closureAcc,
-          usedRuntimeHelpers,
-          importsStdString,
-          unsafeFieldLockNames,
-          tir,
-          [tirEnv]
-        )
-        val mergedMethods: List[LFunc] = newList()
-        for fn in baseRec.methods.toArray() {
-          mergedMethods.add(fn)
-        }
-        drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
-        for fn in implFuncs.toArray() {
-          mergedMethods.add(fn)
-        }
-        appendDeriveOverridesJvm(mergedMethods, baseRec.className, baseRec.fields, recHeader.decl, usedRuntimeHelpers)
-        items.add(
-          LPRecord(
-            rec = LRecord(
-              className = baseRec.className,
-              fields = baseRec.fields,
-              methods = mergedMethods,
-              implementsIfaces = ifaces
-            )
-          )
-        )
-      }
+      case IRecord(_) -> {
+      }   // emitted from the typed declaration (`addTypeDeclClasses`)
+      case IExposedRec(_) -> {
+      }   // emitted from the typed declaration (`addTypeDeclClasses`)
       // Unions, enums, distinct and opaque types are emitted from their typed declarations (`addTypeDeclClasses`).
       case IUnion(_) -> {
       }
