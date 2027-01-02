@@ -1740,6 +1740,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `T0190` | A range bound that is not a value of the base type: `Byte range 0 ..= 300`, `UInt range -1 ..= 5`, `Int range 0 ..= 2147483648`, a negative `Nat` or `ULong` bound (#7900). The message names the bound, the base type and its range |
 | `T0191` | A `var` with no initializer and no valid default (a range excluding zero, or a named range subtype) is read before every path has assigned it (#8226) |
 | `T0192` | An `impl` method of a `@pure` interface method is not itself `@pure` (#7410) |
+| `T0281` | An `impl` method's `where` clause bounds a type parameter by something the interface method does not declare. A caller through the interface cannot meet it; declare the bound on the interface method. |
 
 ### Type checker warnings (W-series)
 

@@ -301,3 +301,55 @@ test "Box[Pair].tupleSecond/tupleFirst: val (p, q): (T, T)" {
   assertEqualInt(b.tupleSecond(other).a, 2, "tupleSecond(other).a")
   assertEqual(b.tupleFirst(other).b, "one", "tupleFirst(other).b")
 }
+
+// A method calls a method of its own `where` bound, written or taken from the interface method (#10681).
+interface Named {
+  func name(self: in Self): String
+}
+
+record Dog {
+  n: String
+}
+
+impl Named for Dog {
+  func name(self: in Dog): String {
+    self.n
+  }
+}
+
+interface Greeter {
+  func greet[U](self: in Self, who: in U): String
+    where U: Named
+  func shout[U](self: in Self, who: in U): String
+    where U: Named
+  {
+    who.name() + "!"
+  }
+}
+
+record Hi {
+  p: String
+
+  func own[U](self: in Hi, who: in U): String
+    where U: Named
+  {
+    self.p + who.name()
+  }
+}
+
+impl Greeter for Hi {
+  func greet[V](self: in Hi, who: in V): String {
+    self.p + who.name()
+  }
+}
+
+test "a record method calls its where bound's method" {
+  assertEqual(Hi(p = "hi ").own(Dog(n = "rex")), "hi rex", "own")
+}
+
+test "an impl method calls its inherited where bound's method, on the type and through the interface" {
+  assertEqual(Hi(p = "yo ").greet(Dog(n = "rex")), "yo rex", "greet")
+  val g: Greeter = Hi(p = "g ")
+  assertEqual(g.greet(Dog(n = "bo")), "g bo", "through the interface")
+  assertEqual(g.shout(Dog(n = "bo")), "bo!", "default method")
+}

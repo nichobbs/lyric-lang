@@ -6905,6 +6905,18 @@ func isScalarSliceElem(el: in MsilType): Bool {
   }
 }
 
+/// `inner`, of a type parameter, as the interface `e` is typed as.
+func lowerParamAsInterface(c: in LCtx, e: in TExpr, inner: in TExpr, box: in MInsn): Unit {
+  match msilTyOf(c.env, e.ty) {
+    case Some(iface) -> {
+      lowerExpr(c, inner)
+      emit(c, box)
+      emitUnboxFromErased(c, iface)
+    }
+    case None -> fail(c, "an upcast to " + showTy(c, e.ty))
+  }
+}
+
 /// The `object` on the stack as a value of MSIL type `t`.
 func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
   match t {
@@ -7948,6 +7960,10 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       match msilTyOf(c.env, inner.ty) {
         case Some(MClass(_)) -> lowerExpr(c, inner)
         case Some(MGenericInstByName(_, _)) -> lowerExpr(c, inner)
+        // A value of the enclosing method's or type's own parameter, used as the interface bounding it (#10681): boxed
+        // when it is a value type, then cast.
+        case Some(MMethodTypeVar(i)) -> lowerParamAsInterface(c, e, inner, MBoxMethodVar(index = i))
+        case Some(MTypeVar(i)) -> lowerParamAsInterface(c, e, inner, MBoxTypeVar(index = i))
         case _ -> fail(c, "an upcast of " + showTy(c, inner.ty))
       }
     }
