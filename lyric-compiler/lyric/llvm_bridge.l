@@ -4578,6 +4578,17 @@ func walkReachableFns(
 // is target-triple/clang-invocation plumbing that neither cares how many
 // source packages contributed the units.
 // ─────────────────────────────────────────────────────────────────────────────
+// Whether the code generator emitted the C entry point, which it does for the entry package's `func main()`.
+func hasEntryPoint(npkg: in NPackage, triple: in String): Bool {
+  val entry = entryNameForTriple(triple)
+  for f in npkg.functions {
+    if f.name == entry {
+      return true
+    }
+  }
+  false
+}
+
 func linkAndEmitNative(
   units: in List[CodegenUnit],
   ownUnits: in Int,
@@ -4723,6 +4734,19 @@ func linkAndEmitNative(
     case None -> None
   }
   var npkg = codegenNativeBundle(units, effTriple, separate)
+  // Without `--shape` and outside a library build the result is an executable, which needs an entry point.
+  val buildsLibrary = match link {
+    case Some(l) -> l.library.length > 0 or l.stdlibDir.length > 0
+    case None -> false
+  }
+  if spec.base.length == 0 and not buildsLibrary and not hasEntryPoint(npkg, effTriple) {
+    Console.error(
+      "error[N0038]: an executable needs a `func main()` with no parameters, and package " + units[0].pkgName +
+        " declares none; a library has no executable to link: publish it with `lyric publish` (docs/76), or build a " +
+        "`--shape` output a host loads"
+    )
+    return false
+  }
   if isModule and isSome(separate) {
     wasmExports = withSymbolNames(wasmExports, npkg)
   }
