@@ -162,6 +162,16 @@ func singleSegPathExpr(at: in Span, name: in String): Expr {
   makePathExpr(at, segs)
 }
 
+// The callee of a call of the function `name`. A dot-named function (`Box.tell`, and the targets woven from it) is
+// called through its two-segment path, as the source writes it.
+func funcPathExpr(at: in Span, name: in String): Expr {
+  val segs: List[String] = newList()
+  for s in Str.split(name, ".") {
+    segs.add(s)
+  }
+  makePathExpr(at, segs)
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // §3. Rewrite the aspect `around` body for one weave site.
 //
@@ -357,7 +367,7 @@ func proceedSubstitution(at: in Span, targetName: in String, paramNames: in List
     argExprs.add(CAPositional(expr = singleSegPathExpr(at, paramNames[i])))
     i = i + 1
   }
-  val call = Expr(kind = ECall(fn = singleSegPathExpr(at, targetName), args = argExprs), span = at)
+  val call = Expr(kind = ECall(fn = funcPathExpr(at, targetName), args = argExprs), span = at)
   if targetIsAsync {
     Expr(kind = EAwait(inner = call), span = at)
   } else {
@@ -1985,7 +1995,7 @@ func buildCallerForwarder(at: in Span, fn: in FunctionDecl, wrapper: in Function
   for p in fn.params {
     args.add(CAPositional(expr = singleSegPathExpr(at, p.name)))
   }
-  val call = Expr(kind = ECall(fn = singleSegPathExpr(at, callerName(fn.name)), args = args), span = at)
+  val call = Expr(kind = ECall(fn = funcPathExpr(at, callerName(fn.name)), args = args), span = at)
   val value = if fn.isAsync { Expr(kind = EAwait(inner = call), span = at) } else { call }
   val stmts: List[Statement] = newList()
   if bmodeIsUnitReturn(fn.ret) {
@@ -3116,7 +3126,11 @@ func weaveItemsCore(
             val aspect = ordered[n - 1 - i]
             val isOutermost = (i == n - 1)
             val wrapperName = if isOutermost {
-              if readsCaller { callerName(fn.name) } else { fn.name }
+              if readsCaller {
+                callerName(fn.name)
+              } else {
+                fn.name
+              }
             } else {
               fn.name + "__aspect_" + aspect.name
             }
@@ -5315,14 +5329,14 @@ func buildBModeCallSite(
     lambdaArgs.add(CAPositional(expr = singleSegPathExpr(at, lname)))
     lp = lp + 1
   }
-  val lambdaCallExpr = Expr(kind = ECall(fn = singleSegPathExpr(at, callTarget), args = lambdaArgs), span = at)
+  val lambdaCallExpr = Expr(kind = ECall(fn = funcPathExpr(at, callTarget), args = lambdaArgs), span = at)
   val lambdaBody = Block(
     statements = singleStmtList(Statement(kind = SExpr(expr = lambdaCallExpr), span = at)),
     span = at
   )
   callArgs.add(CAPositional(expr = Expr(kind = ELambda(lambdaParams = lambdaParams, body = lambdaBody), span = at)))
 
-  val specCallExpr = Expr(kind = ECall(fn = singleSegPathExpr(at, specName), args = callArgs), span = at)
+  val specCallExpr = Expr(kind = ECall(fn = funcPathExpr(at, specName), args = callArgs), span = at)
   if bmodeIsUnitReturn(fn.ret) {
     stmts.add(Statement(kind = SExpr(expr = specCallExpr), span = at))
   } else {
