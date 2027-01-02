@@ -1105,6 +1105,10 @@ pub record ImplPair {
   /// instantiated at the first, with the target's parameters taken from a receiver's arguments.
   ifaceArgs: List[Type] = newList()
   targetArgs: List[Type] = newList()
+  /// The `impl`'s own key (`implOwnerKey`), which its method entries carry.
+  ownerKey: String = ""
+  /// The impl's `where` bounds on its type parameters: the impl applies only to type arguments that meet them.
+  bounds: List[ResolvedBound] = newList()
 }
 
 /// One method signature attached to a nominal type — a record-body method
@@ -1605,15 +1609,19 @@ pub func symTableAddImplWithArgs(
   iface: in SymbolId,
   ifaceArgs: in List[Type],
   targetArgs: in List[Type],
+  ownerKey: in String = "",
+  bounds: in List[ResolvedBound] = newList(),
 ): Unit {
   var i = 0
   while i < tbl.impls.count {
-    if symbolIdEq(tbl.impls[i].target, target) and symbolIdEq(tbl.impls[i].iface, iface) and typeListEquiv(tbl.impls[i].ifaceArgs, ifaceArgs) {
+    if symbolIdEq(tbl.impls[i].target, target) and symbolIdEq(tbl.impls[i].iface, iface) and typeListEquiv(tbl.impls[i].ifaceArgs, ifaceArgs) and tbl.impls[i].ownerKey == ownerKey {
       return
     }
     i = i + 1
   }
-  tbl.impls.add(ImplPair(target = target, iface = iface, ifaceArgs = ifaceArgs, targetArgs = targetArgs))
+  tbl.impls.add(
+    ImplPair(target = target, iface = iface, ifaceArgs = ifaceArgs, targetArgs = targetArgs, ownerKey = ownerKey, bounds = bounds)
+  )
 }
 
 func typeListEquiv(a: in List[Type], b: in List[Type]): Bool {
@@ -1669,7 +1677,7 @@ pub func symTableTypeImplementsAt(
   var i = 0
   while i < tbl.impls.count {
     val p = tbl.impls[i]
-    if symbolIdEq(p.target, target) and symbolIdEq(p.iface, iface) {
+    if symbolIdEq(p.target, target) and symbolIdEq(p.iface, iface) and implBoundsHold(tbl, p, targetArgs) {
       if ifaceArgs.count == 0 or p.ifaceArgs.count == 0 {
         return true
       }
@@ -1691,11 +1699,13 @@ pub func userTypeArgsOf(t: in Type): List[Type] {
   }
 }
 
-// True when some `impl iface for target` was registered.
-pub func symTableTypeImplements(tbl: in SymbolTable, target: in SymbolId, iface: in SymbolId): Bool {
+// True when some `impl iface for target` was registered whose bounds `targetArgs`, the target's type arguments, meet.
+pub func symTableTypeImplements(
+  tbl: in SymbolTable, target: in SymbolId, targetArgs: in List[Type], iface: in SymbolId
+): Bool {
   var i = 0
   while i < tbl.impls.count {
-    if symbolIdEq(tbl.impls[i].target, target) and symbolIdEq(tbl.impls[i].iface, iface) {
+    if symbolIdEq(tbl.impls[i].target, target) and symbolIdEq(tbl.impls[i].iface, iface) and implBoundsHold(tbl, tbl.impls[i], targetArgs) {
       return true
     }
     i = i + 1
