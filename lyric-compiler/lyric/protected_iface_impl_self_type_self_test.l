@@ -82,3 +82,30 @@ test "a Self return narrows so the returned value's own members resolve, via the
   val f = a.fresh()
   assertTrue(f.value() == 21, "fresh() via the concrete receiver returns a usable Acc")
 }
+
+// A protected member's own `Self` is the protected type in its body (#10685).
+protected type Total {
+  var n: Int = 0
+  entry set(v: in Int): Unit {
+    n = v
+  }
+  func sum(other: in Self): Int {
+    n + other.n
+  }
+  entry absorb(other: in Self): Unit {
+    n = n + other.n
+  }
+  func same(): Self {
+    self
+  }
+}
+
+test "a protected member reads the fields of a Self parameter and returns itself" {
+  val a = Total()
+  a.set(1)
+  val b = Total()
+  b.set(2)
+  assertTrue(a.sum(b) == 3, "sum reads the other instance's field")
+  a.absorb(b)
+  assertTrue(a.same().sum(b) == 5, "absorb changed this instance, and same() returns it")
+}
