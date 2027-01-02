@@ -389,7 +389,7 @@ them explicitly with `NativeWeak[T]`, whose `upgrade()` returns
 > miscompiling: generic interface methods, `@projectable opaque
 > type` (`N0101` — no `<Name>View` twin codegen on native yet; the opaque
 > type itself lowers fine without `@projectable`),
-> `Set[T]`, async generators (`yield`
+> async generators (`yield`
 > inside `async func`), and a `defer` that must run during
 > a `panic`. (List literals
 > and module-level `val` now lower — #5977 — so `--define` /

@@ -12,8 +12,7 @@
 //!   lyric test --target jvm lyric-compiler/lyric/structural_tostring_self_test.l
 //!   lyric test --target native lyric-compiler/lyric/structural_tostring_native_self_test.l
 //!
-//! This is the native copy: `--target native` has no `Set` (N0007), so it leaves
-//! out the `Set` case; the other cases are the same.
+//! This is the native copy of the shared test.
 //!
 //! Imports only `Std.*`, so no `LYRIC_LOAD_COMPILER=1` is needed.
 @test_module
@@ -195,6 +194,19 @@ test "Map: {k: v}, ordered by the rendered key" {
   val mp: Map[String, P] = newMap()
   mp.add("o", P(x = 0, y = 0))
   assertEqual(toString(mp), "{o: P(x = 0, y = 0)}", "record values")
+}
+
+test "Set: {a, b}, ordered by the rendered member" {
+  val s: Set[String] = newSet()
+  assertEqual(toString(s), "{}", "empty set")
+  s.add("z")
+  s.add("a")
+  assertEqual(toString(s), "{a, z}", "string members")
+  val n: Set[Int] = newSet()
+  n.add(3)
+  n.add(1)
+  n.add(2)
+  assertEqual(toString(n), "{1, 2, 3}", "int members")
 }
 
 test "ref record: fields, and a cycle stops" {
