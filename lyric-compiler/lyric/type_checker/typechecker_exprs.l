@@ -4529,7 +4529,7 @@ func unionCaseArgsAdoptable(tbl: in SymbolTable, expectedArgs: in List[Type], ac
       val ok = match unrefine(expectedArgs[i]) {
         case TyUser(eid, _, eargs) -> if eargs.count == 0 {
           match unrefine(actualArgs[i]) {
-            case TyUser(aid, _, _) -> symTableTypeImplements(tbl, aid, eid)
+            case TyUser(aid, _, aargs) -> symTableTypeImplements(tbl, aid, aargs, eid)
             case _ -> false
           }
         } else {
@@ -7549,8 +7549,7 @@ func packageDeclaresExternType(tbl: in SymbolTable): Bool {
 // has, and a typo would fail in a backend.  Silent when the name is one every
 // receiver has (`toString`, the derive-synthesised names), when a plain
 // function of that name the file can call could bind by UFCS, when a bound is a marker or an
-// interface whose members the checker cannot enumerate, for a type
-// parameter of the enclosing record or impl, whose bounds are not in scope,
+// interface whose members the checker cannot enumerate,
 // and in a package that declares an `extern type`.
 func maybeUnknownTypeParamMethodDiag(
   sc: in Scope,
@@ -10756,6 +10755,17 @@ func ctorBinderKey(sym: in Symbol): String {
   }
 }
 
+// The `where` clause of the type `sym` constructs, if any.
+func ctorWhereClause(sym: in Symbol): Option[WhereClause] {
+  match sym.kind {
+    case DKRecord(_, rd) -> rd.whereClause
+    case DKExposedRec(_, rd) -> rd.whereClause
+    case DKOpaque(_, od) -> od.whereClause
+    case DKProtected(_, pd) -> pd.whereClause
+    case _ -> None
+  }
+}
+
 func ctorGenericNames(sym: in Symbol): List[String] {
   val names: List[String] = newList()
   val gOpt = match sym.kind {
@@ -11734,6 +11744,7 @@ func inferConstructionExpected(
       case None -> tyErrorSilent()
     }
     noteValueRecordCtor(tbl, diag, sym, targs, span)
+    checkDeclBounds(tbl, diag, ctorWhereClause(sym), gnames, targs, span)
     // #1485: an opaque type's representation is hidden.
     if ctorIsOpaque(sym) and sym.isImported {
       diag.add(
@@ -13402,6 +13413,7 @@ func inferUnionCaseConstruction(
         val orderedArgTypes = argTypesInFieldOrder(args, argTypes, unionCaseSlotNames(uc))
         val targs = inferGenericArgs(gnames, ftypes, orderedArgTypes)
         recordCaseFieldWidenings(tbl, uc, ftypes, gnames, ownersOfKey(gnames, decl.name), targs, args, argTypes)
+        checkDeclBounds(tbl, diag, decl.whereClause, gnames, targs, span)
         val caseTy = TyUser(id = parentId, name = decl.name, args = targs)
         val _ = noteValueUnionCtor(tbl, caseTy, span, false)
         noteNestedCtorFlow(tbl, uc, decl.name, parentId, gnames, ftypes, targs, args, span, callNode)
@@ -13809,6 +13821,191 @@ func argTypesInSigOrder(
   ordered
 }
 
+// Report T0108 for each constraint of `bound` that `concreteTy`, the argument for its type parameter, does not meet.
+func checkTypeArgBound(
+  tbl: in SymbolTable, diag: in List[Diagnostic], bound: in ResolvedBound, concreteTy: in Type, span: in Span
+): Unit {
+  var ci = 0
+  while ci < bound.constraints.count {
+    val cname = bound.constraints[ci]
+    match constraintViolation(tbl, cname, concreteTy) {
+      case CVMet -> ()
+      case CVUnknown -> diag.add(
+        warningDiagnostic(
+          "T0111",
+          "unknown constraint '" + cname + "' in where-clause for type parameter '" + bound.name +
+            "' — treating as satisfied (cross-package interface or typo?)",
+          span
+        )
+      )
+      case CVUnmet(why) -> diag.add(
+        errorDiagnostic(
+          "T0108",
+          "type argument " + renderType(concreteTy) + " does not satisfy constraint '" + cname + "' for type parameter '" +
+            bound.name +
+            "'" +
+            why,
+          span
+        )
+      )
+    }
+    ci = ci + 1
+  }
+}
+
+union ConstraintVerdict {
+  case CVMet
+  case CVUnmet(why: String)
+  case CVUnknown
+}
+
+// Whether `concreteTy` meets the constraint named `cname`.
+func constraintViolation(tbl: in SymbolTable, cname: in String, concreteTy: in Type): ConstraintVerdict {
+  if isPlainMarker(cname) {
+    return match plainViolation(tbl, concreteTy) {
+      case None -> CVMet
+      case Some(reason) -> CVUnmet(why = ": " + reason)
+    }
+  }
+  if isSendMarker(cname) {
+    val noBounds: List[ResolvedBound] = newList()
+    return match sendViolation(tbl, noBounds, concreteTy) {
+      case None -> CVMet
+      case Some(reason) -> CVUnmet(why = ": " + reason)
+    }
+  }
+  if isKnownDeriveMarker(cname) {
+    return if hasDerive(tbl, cname, concreteTy) { CVMet } else { CVUnmet(why = "") }
+  }
+  match constraintInterfaceSym(tbl, cname) {
+    case Some(ifaceSym) -> match ifaceSym.kind {
+      case DKInterface(ifaceId, _) -> match typeIdOfType(concreteTy) {
+        case Some(concreteId) -> if symTableTypeImplements(tbl, concreteId, userTypeArgsOf(concreteTy), ifaceId) {
+          CVMet
+        } else {
+          CVUnmet(why = "")
+        }
+        case None -> CVMet
+      }
+      case _ -> CVMet
+    }
+    // Unknown constraint names are treated as satisfied to preserve cross-package leniency, but are reported as a
+    // warning so typos are visible.
+    case None -> CVUnknown
+  }
+}
+
+// Whether `targetArgs`, a use's type arguments for the impl's target, meet the impl's `where` bounds.  A bounded
+// parameter the target's pattern does not bind directly, or a use that leaves its argument open, is not refused.
+pub func implBoundsHold(tbl: in SymbolTable, pair: in ImplPair, targetArgs: in List[Type]): Bool {
+  for b in pair.bounds {
+    var i = 0
+    while i < pair.targetArgs.count and i < targetArgs.count {
+      match pair.targetArgs[i] {
+        case TyParam(n, _) -> if n == b.name {
+          val actual = targetArgs[i]
+          match actual {
+            case TyError(_) -> ()
+            case TyParam(_, _) -> ()
+            case _ -> {
+              for cname in b.constraints {
+                match constraintViolation(tbl, cname, actual) {
+                  case CVUnmet(_) -> return false
+                  case _ -> ()
+                }
+              }
+            }
+          }
+        }
+        case _ -> ()
+      }
+      i = i + 1
+    }
+  }
+  true
+}
+
+// Report T0108 when `name`, called on a value of type `recv`, comes only from `impl`s whose `where` bounds the
+// receiver's type arguments do not meet.
+func checkImplBoundsForCall(
+  tbl: in SymbolTable, diag: in List[Diagnostic], recv: in Type, name: in String, span: in Span
+): Unit {
+  val (tid, targs) = match unrefine(recv) {
+    case TyUser(id, _, a) -> (id, a)
+    case _ -> return
+  }
+  val entries = symTableMethodSigs(tbl, tid, name)
+  // A method the type declares itself is not an `impl`'s.
+  for entry in entries {
+    var fromImpl = false
+    for pair in tbl.impls {
+      if symbolIdEq(pair.target, tid) and pair.ownerKey == entry.ownerKey {
+        fromImpl = true
+      }
+    }
+    if not fromImpl {
+      return
+    }
+  }
+  val refused: List[ImplPair] = newList()
+  for pair in tbl.impls {
+    if symbolIdEq(pair.target, tid) {
+      var provides = symTableMethodSigs(tbl, pair.iface, name).count > 0
+      for entry in entries {
+        if entry.ownerKey == pair.ownerKey {
+          provides = true
+        }
+      }
+      if provides {
+        if implBoundsHold(tbl, pair, targs) {
+          return
+        }
+        refused.add(pair)
+      }
+    }
+  }
+  if refused.count > 0 {
+    val pair = refused[0]
+    for bound in pair.bounds {
+      var i = 0
+      while i < pair.targetArgs.count and i < targs.count {
+        match pair.targetArgs[i] {
+          case TyParam(n, _) -> if n == bound.name {
+            checkTypeArgBound(tbl, diag, bound, targs[i], span)
+          }
+          case _ -> ()
+        }
+        i = i + 1
+      }
+    }
+  }
+}
+
+// The bounds of `whereClause` on the type parameters `gnames`, checked against the arguments `targs` a construction
+// gives them.
+func checkDeclBounds(
+  tbl: in SymbolTable,
+  diag: in List[Diagnostic],
+  whereClause: in Option[WhereClause],
+  gnames: in List[String],
+  targs: in List[Type],
+  span: in Span,
+): Unit {
+  for bound in resolveBounds(tbl, whereClause) {
+    var gi = 0
+    while gi < gnames.count and gi < targs.count {
+      if gnames[gi] == bound.name {
+        match targs[gi] {
+          case TyError(_) -> ()
+          case TyParam(_, _) -> ()
+          case _ -> checkTypeArgBound(tbl, diag, bound, targs[gi], span)
+        }
+      }
+      gi = gi + 1
+    }
+  }
+}
+
 // H15: verify that concrete type arguments inferred for a generic call site
 // satisfy every `where T: Constraint` bound declared on `sig`.  Called from
 // `ECall` after a signature is selected.  `TyError`/`TyParam` args pass
@@ -13850,76 +14047,7 @@ func checkBoundsSatisfied(
         case TyParam(_, _) -> {
         }
         case _ -> {
-          var ci = 0
-          while ci < bound.constraints.count {
-            val cname = bound.constraints[ci]
-            var satisfied = false
-            var why = ""
-            if isPlainMarker(cname) {
-              match plainViolation(tbl, concreteTy) {
-                case None -> {
-                  satisfied = true
-                }
-                case Some(reason) -> {
-                  why = ": " + reason
-                }
-              }
-            } else if isSendMarker(cname) {
-              val noBounds: List[ResolvedBound] = newList()
-              match sendViolation(tbl, noBounds, concreteTy) {
-                case None -> {
-                  satisfied = true
-                }
-                case Some(reason) -> {
-                  why = ": " + reason
-                }
-              }
-            } else if isKnownDeriveMarker(cname) {
-              satisfied = hasDerive(tbl, cname, concreteTy)
-            } else {
-              match constraintInterfaceSym(tbl, cname) {
-                case Some(ifaceSym) -> match ifaceSym.kind {
-                  case DKInterface(ifaceId, _) -> match typeIdOfType(concreteTy) {
-                    case Some(concreteId) -> {
-                      satisfied = symTableTypeImplements(tbl, concreteId, ifaceId)
-                    }
-                    case None -> {
-                      satisfied = true
-                    }
-                  }
-                  case _ -> {
-                    satisfied = true
-                  }
-                }
-                case None -> {
-                  // Unknown constraint names are treated as satisfied to preserve
-                  // cross-package leniency, but emit T0111 so typos are visible.
-                  diag.add(
-                    warningDiagnostic(
-                      "T0111",
-                      "unknown constraint '" + cname + "' in where-clause for type parameter '" + bound.name +
-                        "' — treating as satisfied (cross-package interface or typo?)",
-                      span
-                    )
-                  )
-                  satisfied = true
-                }
-              }
-            }
-            if not satisfied {
-              diag.add(
-                errorDiagnostic(
-                  "T0108",
-                  "type argument " + renderType(concreteTy) + " does not satisfy constraint '" + cname + "' for type parameter '" +
-                    bound.name +
-                    "'" +
-                    why,
-                  span
-                )
-              )
-            }
-            ci = ci + 1
-          }
+          checkTypeArgBound(tbl, diag, bound, concreteTy, span)
         }
       }
     }
@@ -22181,6 +22309,13 @@ func inferExprCore(
                       }
                     }
                     checkBoundsSatisfied(tbl, diag, mp.sig, args, argTypes, e.span)
+                    match memberRecvTy {
+                      case Some(mrt) -> match fn.kind {
+                        case EMember(_, memberName) -> checkImplBoundsForCall(tbl, diag, mrt, memberName, e.span)
+                        case _ -> ()
+                      }
+                      case None -> ()
+                    }
                     match mp.fullSig {
                       case Some(fullS) -> match memberRecvTy {
                         case Some(_) -> recordGenericArgWidenings(tbl, fullS, memberRecvTy, args, argTypes)

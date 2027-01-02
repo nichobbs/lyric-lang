@@ -541,7 +541,9 @@ func registerImplsFromItems(
                 targetId,
                 ifaceId,
                 implIfaceArgTypes(tbl, declGenericContext(decl.generics, implOwnerKey(decl)), diag, decl),
-                match targetTy { case TyUser(_, _, a) -> a; case _ -> newList() }
+                match targetTy { case TyUser(_, _, a) -> a; case _ -> newList() },
+                implOwnerKey(decl),
+                resolveBounds(tbl, decl.whereClause)
               )
             }
             case None -> {
@@ -1048,9 +1050,34 @@ func interfaceBoundsFor(ifaceSig: in ResolvedSignature, fn: in FunctionDecl): Li
   res
 }
 
-// An `impl` method's bounds: the ones it writes, or, when it writes no `where` clause, the ones the interface method
-// declares (#10681).
+// `methodBounds` with the bounds of the enclosing declaration's type parameters (`where` on a record, protected type or
+// `impl`), which a method body may rely on.  A method type parameter of the same name hides the owner's.
+func withOwnerBounds(
+  tbl: in SymbolTable,
+  methodBounds: in List[ResolvedBound],
+  ownerWhere: in Option[WhereClause],
+  fn: in FunctionDecl,
+): List[ResolvedBound] {
+  val out_bounds: List[ResolvedBound] = newList()
+  for b in methodBounds {
+    out_bounds.add(b)
+  }
+  val hidden = extractGenericNames(fn.generics)
+  for b in resolveBounds(tbl, ownerWhere) {
+    if not listContains(hidden, b.name) {
+      out_bounds.add(b)
+    }
+  }
+  out_bounds
+}
+
+// An `impl` method's bounds: the impl's own, and the ones the method writes, or, when it writes no `where` clause, the
+// ones the interface method declares (#10681).
 func implMethodBounds(tbl: in SymbolTable, decl: in ImplDecl, fn: in FunctionDecl): List[ResolvedBound] {
+  withOwnerBounds(tbl, implMethodOwnBounds(tbl, decl, fn), decl.whereClause, fn)
+}
+
+func implMethodOwnBounds(tbl: in SymbolTable, decl: in ImplDecl, fn: in FunctionDecl): List[ResolvedBound] {
   match fn.whereClause {
     case Some(_) -> resolveBounds(tbl, fn.whereClause)
     case None -> match implementedMethodSig(tbl, decl, fn) {
@@ -2787,6 +2814,7 @@ func checkImplHeadIsInterface(
 }
 
 func checkImplConformance(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in ImplDecl): Unit {
+  checkWhereClause(tbl, diag, extractGenericNames(decl.generics), decl.whereClause)
   val segs = decl.iface.head.segments
   if segs.count == 0 {
     return
@@ -3216,6 +3244,7 @@ func checkNoSelfInField(diag: in List[Diagnostic], owner: in String, ty: in Type
 }
 
 func checkRecordDeclTypes(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in RecordDecl): Unit {
+  checkWhereClause(tbl, diag, extractGenericNames(decl.generics), decl.whereClause)
   val ctx = declGenericContext(decl.generics, decl.name)
   var i = 0
   while i < decl.members.count {
@@ -3591,6 +3620,7 @@ func homogeneousNumericProblem(decl: in RecordDecl): Option[String] {
 }
 
 func checkUnionDeclTypes(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in UnionDecl): Unit {
+  checkWhereClause(tbl, diag, extractGenericNames(decl.generics), decl.whereClause)
   val ctx = declGenericContext(decl.generics, decl.name)
   var i = 0
   while i < decl.cases.count {
@@ -4465,6 +4495,7 @@ func checkProtectedValueGenericVisibility(
 }
 
 func checkProtectedDeclTypes(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in ProtectedTypeDecl): Unit {
+  checkWhereClause(tbl, diag, extractGenericNames(decl.generics), decl.whereClause)
   val ctx = declGenericContext(decl.generics, decl.name)
   var i = 0
   while i < decl.members.count {
@@ -4650,7 +4681,7 @@ func checkProtectedMemberBodies(
         val sig = ResolvedSignature(
           generics = ownerGenerics,
           genericOwners = ownersOfKey(ownerGenerics, decl.name),
-          bounds = sig0.bounds,
+          bounds = resolveBounds(tbl, decl.whereClause),
           params = substitutesSelfParams(sig0.params, selfTy),
           returnTy = substitutesSelf(sig0.returnTy, selfTy),
           isAsync = sig0.isAsync,
@@ -4724,7 +4755,7 @@ func checkProtectedMemberBodies(
         val sig = ResolvedSignature(
           generics = combinedGenerics,
           genericOwners = combinedOwners(decl.name, ownerGenerics.count, sig0.genericOwners),
-          bounds = sig0.bounds,
+          bounds = withOwnerBounds(tbl, sig0.bounds, decl.whereClause, fn),
           params = substitutesSelfParams(sig0.params, selfTy),
           returnTy = substitutesSelf(sig0.returnTy, selfTy),
           isAsync = sig0.isAsync,
@@ -5202,7 +5233,7 @@ func checkRecordMemberBodies(
         val sig = ResolvedSignature(
           generics = combinedGenerics,
           genericOwners = combinedOwners(decl.name, ownerGenerics.count, sig0.genericOwners),
-          bounds = sig0.bounds,
+          bounds = withOwnerBounds(tbl, sig0.bounds, decl.whereClause, fn),
           params = substitutesSelfParams(sig0.params, selfTy),
           returnTy = substitutesSelf(sig0.returnTy, selfTy),
           isAsync = sig0.isAsync,

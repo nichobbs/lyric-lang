@@ -16775,3 +16775,34 @@ test "Self in a record, union, opaque or protected field is T0282" {
   )
   assertEqualInt(countDiagCode(cr, "T0282"), 4, diagCodesOf(cr))
 }
+
+// The bounds of a record's or `impl`'s own type parameters are in scope in its methods and restrict who can use them (#10698).
+val ownerBoundDecls: String = methodBoundDecls + "record Box[T] { v: T }\ninterface Shows {\n  func show(self: in Self): String\n}\nimpl[T] Shows for Box[T] where T: Named {\n  func show(self: in Box[T]): String { self.v.name() }\n}\n"
+
+test "an impl method calls a method of the impl's where bound (#10698)" {
+  val cr = parseCheck(ownerBoundDecls + "func f(): String { Box(v = Dog(n = \"rex\")).show() }\n")
+  assertEqualInt(diagCount(cr), 0, diagCodesOf(cr))
+}
+
+test "a bounded impl applies only to arguments that meet its bounds (T0108, #10698)" {
+  val call = parseCheck(ownerBoundDecls + "func f(): String { Box(v = Cat(n = \"c\")).show() }\n")
+  assertTrue(countDiagCode(call, "T0108") >= 1, "method call: " + diagCodesOf(call))
+  val convert = parseCheck(ownerBoundDecls + "func f(b: in Box[Cat]): Shows { b }\n")
+  assertTrue(diagCount(convert) >= 1, "conversion: " + diagCodesOf(convert))
+  val bound = parseCheck(
+    ownerBoundDecls + "func g[U](u: in U): String where U: Shows { u.show() }\nfunc f(b: in Box[Cat]): String { g(b) }\n"
+  )
+  assertTrue(countDiagCode(bound, "T0108") >= 1, "bound: " + diagCodesOf(bound))
+  val fine = parseCheck(
+    ownerBoundDecls + "func g[U](u: in U): String where U: Shows { u.show() }\nfunc f(b: in Box[Dog]): String { g(b) }\n"
+  )
+  assertEqualInt(diagCount(fine), 0, diagCodesOf(fine))
+}
+
+test "a record's where bounds hold at construction and in its methods (#10698)" {
+  val decls = methodBoundDecls + "record Holder[T] where T: Named {\n  v: T\n\n  func label(self: in Holder[T]): String { self.v.name() }\n}\n"
+  val ok = parseCheck(decls + "func f(): String { Holder(v = Dog(n = \"rex\")).label() }\n")
+  assertEqualInt(diagCount(ok), 0, diagCodesOf(ok))
+  val bad = parseCheck(decls + "func f(): Unit { val h = Holder(v = Cat(n = \"c\")) }\n")
+  assertEqualInt(countDiagCode(bad, "T0108"), 1, diagCodesOf(bad))
+}
