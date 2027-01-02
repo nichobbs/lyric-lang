@@ -16721,3 +16721,11 @@ test "a protected member reads the fields of a Self parameter and returns Self (
   )
   assertEqualInt(diagCount(cr), 0, diagCodesOf(cr))
 }
+
+// `Self` names no type in a field (#10697).
+test "Self in a record, union, opaque or protected field is T0282" {
+  val cr = parseCheck(
+    "package P\nrecord Tree {\n  kids: slice[Self] = []\n}\nunion Node {\n  case Leaf\n  case Branch(next: Self)\n}\nopaque type Box {\n  inner: Self\n}\nprotected type Cell {\n  var next: Self\n}\n"
+  )
+  assertEqualInt(countDiagCode(cr, "T0282"), 4, diagCodesOf(cr))
+}

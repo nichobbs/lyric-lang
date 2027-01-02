@@ -1741,6 +1741,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `T0191` | A `var` with no initializer and no valid default (a range excluding zero, or a named range subtype) is read before every path has assigned it (#8226) |
 | `T0192` | An `impl` method of a `@pure` interface method is not itself `@pure` (#7410) |
 | `T0281` | An `impl` method's `where` clause bounds a type parameter by something the interface method does not declare. A caller through the interface cannot meet it; declare the bound on the interface method. |
+| `T0282` | A record, union case, opaque or protected field's type names `Self`. `Self` is only for method signatures; write the type's name. |
 
 ### Type checker warnings (W-series)
 
