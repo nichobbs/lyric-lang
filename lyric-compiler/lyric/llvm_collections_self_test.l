@@ -787,8 +787,7 @@ test "Double keys: both zeros and every NaN are one Map key and Set member (ASan
 }
 
 test "Float keys follow D172, and a for over a Set walks the members it started with (ASan)" {
-  val src = "package T\n" + "import Std.Collections\n" + "import Std.Set\n" +
-    "func nan(z: in Float): Float = z / z\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "import Std.Set\n" + "func nan(z: in Float): Float = z / z\n" +
     "func main(): Int {\n" +
     "  var code = 0\n" +
     "  val z: Float = 0.0\n" +
