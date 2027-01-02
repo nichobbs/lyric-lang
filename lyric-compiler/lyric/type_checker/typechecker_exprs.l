@@ -8516,11 +8516,6 @@ func recordUnsignedWidening(tbl: in SymbolTable, target: in Type, src: in Type, 
 // argument's own type) or a tuple element, and no backend widens a scalar
 // there from the operand types.  An existing container value never widens:
 // `Option[UInt]` and `Option[ULong]` stay distinct types.
-// True when `ds` holds an error (warnings aside).  A second, expected-typed
-// pass over a value already checked once reports into a scratch list; if that
-// pass fails, its result type may hold `TyError`, which compares equal to
-// anything, so the caller keeps the first pass's type and lets the ordinary
-// mismatch be reported instead.
 func diagnosticsHaveCode(ds: in List[Diagnostic], code: in String): Bool {
   for d in ds {
     if d.code == code {
@@ -8530,6 +8525,11 @@ func diagnosticsHaveCode(ds: in List[Diagnostic], code: in String): Bool {
   false
 }
 
+// True when `ds` holds an error (warnings aside).  A second, expected-typed
+// pass over a value already checked once reports into a scratch list; if that
+// pass fails, its result type may hold `TyError`, which compares equal to
+// anything, so the caller keeps the first pass's type and lets the ordinary
+// mismatch be reported instead.
 func diagnosticsHaveError(ds: in List[Diagnostic]): Bool {
   for d in ds {
     match d.severity {
@@ -13411,8 +13411,7 @@ func inferUnionCaseConstruction(
         // Named arguments bind by field name, in any order (#7844).
         val orderedArgTypes = argTypesInFieldOrder(args, argTypes, unionCaseSlotNames(uc))
         val targs = inferGenericArgs(gnames, ftypes, orderedArgTypes)
-        if checkMissingFields and
-          not solveConflictedCaseArgs(diag, caseSym.name, parentId, gnames, ftypes, orderedArgTypes, targs, expected, span) {
+        if checkMissingFields and not solveConflictedCaseArgs(diag, caseSym.name, parentId, gnames, ftypes, orderedArgTypes, targs, expected, span) {
           return tyErrorFor(diag)
         }
         recordCaseFieldWidenings(tbl, uc, ftypes, gnames, ownersOfKey(gnames, decl.name), targs, args, argTypes)
@@ -13518,9 +13517,7 @@ func solveConflictedCaseArgs(
       }
       if constraining > 1 {
         match unrefine(expected) {
-          case TyUser(eid, _, eargs) -> if symbolIdEq(eid, parentId) and eargs.count == gnames.count {
-            targs[g] = eargs[g]
-          }
+          case TyUser(eid, _, eargs) -> if symbolIdEq(eid, parentId) and eargs.count == gnames.count { targs[g] = eargs[g] }
           case _ -> ()
         }
         val stillUnsolved = match targs[g] { case TyError(_) -> true; case _ -> false }
@@ -13528,8 +13525,8 @@ func solveConflictedCaseArgs(
           diag.add(
             errorDiagnostic(
               "T0110",
-              "cannot infer type argument(s) for generic constructor '" + caseName + "': the arguments give '" +
-                gnames[g] + "' different types",
+              "cannot infer type argument(s) for generic constructor '" + caseName + "': the arguments give '" + gnames[g] +
+                "' different types",
               span
             )
           )

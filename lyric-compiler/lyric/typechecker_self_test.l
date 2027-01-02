@@ -16789,7 +16789,8 @@ test "union case argument of the wrong type rejected (#10713)" {
 
 test "a conflicted union type argument comes from the expected type (#10713)" {
   val decls = "package P\n" + "interface Sh { func a(self: in Self): Int }\n" + "record C { }\nrecord Q { }\n" +
-    "impl Sh for C { func a(self: in C): Int = 1 }\n" + "impl Sh for Q { func a(self: in Q): Int = 2 }\n" +
+    "impl Sh for C { func a(self: in C): Int = 1 }\n" +
+    "impl Sh for Q { func a(self: in Q): Int = 2 }\n" +
     "union U[T] { case P(a: T, b: T) case N }\n"
   val ok = decls + "func f(): Unit { val _: U[Sh] = U.P(C(), Q()) }\n"
   assertTrue(not hasDiagCode(parseCheck(ok), "T0110"), "the expected argument solves it")
