@@ -7355,7 +7355,12 @@ func lowerFuncsToClass(
     val clinitInsns: List[LInsn] = newList()
     for sv in staticVals.toArray() {
       val fa: List[Attribute] = newList()
-      if sv.cache {
+      if sv.valType == JVoid {
+        // A `Unit` value has no field: only its initialiser runs (#10670).
+        for insn in sv.initInsns.toArray() {
+          clinitInsns.add(insn)
+        }
+      } else if sv.cache {
         cfFields.add(makeFieldInfo(ACC_PRIVATE + ACC_STATIC, sv.name, typeDescriptor(sv.valType), fa))
       } else {
         val synthetic = if sv.hidden { 4096 } else { 0 }

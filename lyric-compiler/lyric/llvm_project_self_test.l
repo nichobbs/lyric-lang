@@ -664,8 +664,6 @@ test "an impl of an imported alias, chained alias or package-qualified type disp
   assertEqualInt(outcome.exitCode, 232, "10 + 10 + 2 * 100 + 4 + 8")
 }
 
-// A qualified `P.Alias` in an impl header means `P`'s alias even when another imported package declares an alias of
-// the same name, and a `pub` signature may name an alias its own package keeps private (#8894).
 test "an alias of a renamed-import type and a cross-package lambda-typed alias (ASan, #8894)" {
   val pkgs: List[NativeSourcePackage] = newList()
   pkgs.add(
@@ -718,6 +716,8 @@ test "an alias of a renamed-import type and a cross-package lambda-typed alias (
   assertTrue(Str.contains(outcome.stdout, "2\n25"), "Two's Seed and the lambda through the alias: " + outcome.stdout)
 }
 
+// A qualified `P.Alias` in an impl header means `P`'s alias even when another imported package declares an alias of
+// the same name, and a `pub` signature may name an alias its own package keeps private (#8894).
 test "qualified aliases resolve in their package and a private alias in a pub signature works (ASan)" {
   val pkgs: List[NativeSourcePackage] = newList()
   pkgs.add(

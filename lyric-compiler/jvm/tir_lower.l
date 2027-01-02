@@ -9061,6 +9061,11 @@ func lowerGlobalRead(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in Lis
     case Some(en) -> match en.kind { case TSkFunc -> { lowerFnRef(c, e, sym); return }; case _ -> () }
     case None -> ()
   }
+  // `()` needs no storage: a read of a `Unit` module value pushes nothing, as the literal does (#10670).
+  match e.ty {
+    case TPrim(k) -> if k == TPUnit { return }
+    case _ -> ()
+  }
   // A function of another package of the bundle, used as a value (`ListLogic.update`), has no function entry in this unit; its key has a
   // parameter list and a val's has not, and a call of it is linked the same way (D1257).
   match keyOfSym(c.env, sym) {
