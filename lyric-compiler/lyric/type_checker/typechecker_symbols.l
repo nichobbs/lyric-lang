@@ -572,20 +572,13 @@ pub record SymbolTable {
   /// Span keys of call callees, whose function reference is a call rather
   /// than a value and is never desugared.
   funcRefCallees: Map[String, Bool]
-  /// The function each bare or package-qualified call resolved to, keyed by
-  /// `Lyric.Parser.methodCallSiteKey` of its callee, as the rendered DefPath of
-  /// the declaration (`Pkg::name(paramTypes)`, docs/70 §4.2).  The backends
-  /// bind the call to it instead of searching the bundle by name (docs/70
-  /// phase 2d, D336).
-  calleeSites: Map[String, String]
   /// The type of every expression the checker typed, keyed by the expression's
   /// `NodeId` (docs/70 §6.3, D360).  An expression inferred again (speculative
   /// checking, an expected-type retry) replaces its earlier entry.  The type
   /// is the checker's own `Type`; `Lyric.Tir.Build` converts it to `Ty`.
   exprTypes: Map[Int, Type]
   /// The function each call resolved to, keyed by the call expression's
-  /// `NodeId` (docs/70 §6.3, D361): the `SymbolId` of its DefPath.  Filled at
-  /// the points that fill `calleeSites`, which it does not replace.  A call to
+  /// `NodeId` (docs/70 §6.3, D361): the `SymbolId` of its DefPath.  A call to
   /// a built-in is in `builtinByNode` and a call through a function value in
   /// `indirectByNode`; an interface or extern member call has no entry yet.
   calleeByNode: Map[Int, SymbolId]
@@ -838,8 +831,7 @@ pub record SymbolTable {
   /// (#7378).  Also keyed by the span of each union-case pattern (never an
   /// expression's span): the union the pattern matches, which the JVM
   /// resolves the case name in before the enclosing package's unions (#7761).
-  memberRecvClasses: Map[String, String]
-  memberRecvNodesTmp: Map[Int, String]
+  memberRecvClasses: Map[Int, String]
   /// The first symbol declaring each type id, keyed by the id, filled lazily
   /// by `symTableTypeSymbolOf` as symbols are appended.
   typeSymbolsById: Map[String, Symbol]
@@ -1161,7 +1153,6 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     invariantCtorSites = newMap(),
     funcRefSites = newMap(),
     funcRefCallees = newMap(),
-    calleeSites = newMap(),
     exprTypes = newMap(),
     calleeByNode = newMap(),
     builtinByNode = newMap(),
@@ -1213,7 +1204,6 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     effectCallSites = newMap(),
     mutableModuleVals = newList(),
     memberRecvClasses = newMap(),
-    memberRecvNodesTmp = newMap(),
     typeSymbolsById = newMap(),
     typeSymbolsIndexed = newList(),
     methodDeclBySpan = newMap(),

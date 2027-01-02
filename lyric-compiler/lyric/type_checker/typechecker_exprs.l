@@ -14291,7 +14291,6 @@ func bindPatternTyped(
           }
           checkBareCasePatternScrutinee(tbl, diag, name, ty, pat.span)
           if scrutineeHasCaseNamed(tbl, ty, name) {
-            recordCasePatternUnion(tbl, pat.span, ty)
             // A bare name for a case that has a payload is not recorded: TIR wants a
             // pattern per payload field, which the name does not give.
             match scrutineeCaseNamed(tbl, ty, name) {
@@ -14334,7 +14333,6 @@ func bindPatternTyped(
       val ftypes = match unionCaseSymbolForScrutinee(tbl, diag, pat2fnExpr(head, pat.span), ty) {
         case Some(caseSym) -> {
           if checkCasePatternScrutinee(tbl, diag, caseSym, ty, pat.span) {
-            recordCasePatternUnion(tbl, pat.span, ty)
             match casePatternSymbolId(tbl, caseSym) {
               case Some(id) -> recordPatSym(tbl, pat, id)
               case None -> ()
@@ -14434,7 +14432,7 @@ func bindPatternTyped(
       // All alternatives bind the same names by language rule; the first binds
       // them.  The others are walked in a scope of their own, their
       // diagnostics discarded, only so the case patterns they hold record the
-      // union they match (`recordCasePatternUnion`).
+      // case each names (`recordPatSym`).
       if patterns.count > 0 {
         bindPatternTyped(sc, tbl, sigs, diag, patterns[0], ty, bindingOnly)
       }
@@ -20779,93 +20777,19 @@ func distinctMemberType(
   }
 }
 
-// Record the union a case pattern at `sp` matches: `ty`, the scrutinee type
-// the pattern was checked against (see `SymbolTable.memberRecvClasses`).  The
-// JVM backend erases a generic scrutinee (`Option[Int]`) to `Object`, so
-// without it a bare case name (`Some`, `None`) resolves by name through the
-// enclosing package first and picks a same-named case of a local union over
-// the scrutinee's own (#7761).
-func recordCasePatternUnion(tbl: in SymbolTable, sp: in Span, ty: in Type): Unit {
-  if isNoSourceSpan(sp) or sp.endPos.offset <= sp.startPos.offset {
-    return
-  }
-  match unrefine(ty) {
-    case TyUser(tid, _, _) -> match symTableTypeSymbolOf(tbl, tid) {
-      case Some(sym) -> match sym.kind {
-        case DKUnion(_, _) -> recordMemberRecvClass(tbl, sp, 0, ty)
-        case _ -> ()
-      }
-      case None -> ()
-    }
-    case _ -> ()
-  }
-}
-
 // Record the nominal type of a field-access receiver (see
 // `SymbolTable.memberRecvClasses`).  Only types that are a class of their own
 // on every backend are recorded: an enum, interface or extern type has no
 // such class, and a type parameter or error type carries nothing to narrow
 // to.
-func recordMemberRecvClass(tbl: in SymbolTable, sp: in Span, node: in Int, t: in Type): Unit {
+func recordMemberRecvClass(tbl: in SymbolTable, node: in Int, t: in Type): Unit {
   match unrefine(t) {
-    // #8668: the stdlib `List` a method is called on, under its own key
-    // prefix.  MSIL erases a `List` of tuples to `object`, so `indexOf`,
-    // `lastIndexOf` and `remove` could not tell it from a `String` or `Map`.
-    case TyUser(tid, _, _) -> if isStdCollectionsHostType(tbl, tid, "List") {
-      val lkey = stdListRecvSiteKey(sp)
-      if not tbl.memberRecvClasses.containsKey(lkey) {
-        tbl.memberRecvClasses.add(lkey, "Std.CollectionsHost.List")
-      }
-    } else {
-      recordMemberRecvClassOfUser(tbl, sp, node, tid)
-    }
+    case TyUser(tid, _, _) -> recordMemberRecvClassOfUser(tbl, node, tid)
     case _ -> ()
   }
 }
 
-// A call through a generic interface (`h.get()` on a `Holder[Int]`) returns `Object` on the JVM, which erases
-// the interface.  Record the primitive result type the instantiation fixes so the JVM backend can narrow it
-// right after the call (`ifaceResultSiteKey`, #9459).
-func recordGenericIfaceResult(tbl: in SymbolTable, sp: in Span, pick: in Option[MethodCallPick], recvTy: in Type): Unit {
-  match pick {
-    case None -> ()
-    case Some(mp) -> {
-      if mp.fullSig.isSome() {
-        return
-      }
-      match unrefine(recvTy) {
-        case TyUser(tid, _, targs) -> {
-          if targs.count == 0 {
-            return
-          }
-          val isIface = match symTableTypeSymbolOf(tbl, tid) {
-            case Some(sym) -> match sym.kind { case DKInterface(_, _) -> true; case _ -> false }
-            case None -> false
-          }
-          if not isIface {
-            return
-          }
-          match unrefine(mp.sig.returnTy) {
-            case TyPrim(pt) -> match pt {
-              case PtUnit -> ()
-              case PtNever -> ()
-              case _ -> {
-                val key = ifaceResultSiteKey(sp)
-                if not tbl.memberRecvClasses.containsKey(key) {
-                  tbl.memberRecvClasses.add(key, primName(pt))
-                }
-              }
-            }
-            case _ -> ()
-          }
-        }
-        case _ -> ()
-      }
-    }
-  }
-}
-
-func recordMemberRecvClassOfUser(tbl: in SymbolTable, sp: in Span, node: in Int, tid: in SymbolId): Unit {
+func recordMemberRecvClassOfUser(tbl: in SymbolTable, node: in Int, tid: in SymbolId): Unit {
   match symTableTypeSymbolOf(tbl, tid) {
     case Some(sym) -> {
       val isClass = match sym.kind {
@@ -20882,14 +20806,8 @@ func recordMemberRecvClassOfUser(tbl: in SymbolTable, sp: in Span, node: in Int,
         case DKDistinctType(_, _) -> true
         case _ -> false
       }
-      if isClass and sym.originPackage.length > 0 {
-        val key = recordCopySiteKey(sp)
-        if not tbl.memberRecvClasses.containsKey(key) {
-          tbl.memberRecvClasses.add(key, sym.originPackage + "." + sym.name)
-        }
-        if node != 0 and not tbl.memberRecvNodesTmp.containsKey(node) {
-          tbl.memberRecvNodesTmp.add(node, sym.originPackage + "." + sym.name)
-        }
+      if isClass and sym.originPackage.length > 0 and node != 0 and not tbl.memberRecvClasses.containsKey(node) {
+        tbl.memberRecvClasses.add(node, sym.originPackage + "." + sym.name)
       }
     }
     case None -> ()
@@ -21438,7 +21356,7 @@ func inferExprCore(
           match cachedRecvType {
             case Some(rt0) -> {
               memberRecvTy = Some(value = hostStringReceiverType(rt0))
-              recordMemberRecvClass(tbl, recvE2.span, recvE2.nodeId, rt0)
+              recordMemberRecvClass(tbl, recvE2.nodeId, rt0)
             }
             case None -> {
               // `lyric.db.Postgres` in `lyric.db.Postgres.connect(...)` names a
@@ -21461,7 +21379,7 @@ func inferExprCore(
                 case _ -> inferExpr(sc, tbl, sigs, recvDiag, recvE2)
               }
               memberRecvTy = Some(value = hostStringReceiverType(rt1))
-              recordMemberRecvClass(tbl, recvE2.span, recvE2.nodeId, rt1)
+              recordMemberRecvClass(tbl, recvE2.nodeId, rt1)
             }
           }
         }
@@ -21622,7 +21540,6 @@ func inferExprCore(
                   e.nodeId
                 )
                 recordMethodCalleeNode(tbl, e.nodeId, methodPick, rt3, memberName)
-                recordGenericIfaceResult(tbl, e.span, methodPick, rt3)
                 // The type arguments written on a method call are its instantiation
                 // (`m.map[Int](5)`, #9517).
                 match methodPick {
@@ -22538,7 +22455,7 @@ func inferExprCore(
         case _ -> inferExpr(sc, tbl, sigs, diag, recv)
       }
       val rt = hostStringReceiverType(rawRecvTy)
-      recordMemberRecvClass(tbl, recv.span, recv.nodeId, rt)
+      recordMemberRecvClass(tbl, recv.nodeId, rt)
       match unrefine(rt) {
         case TyArray(Some(n), _, _) -> if name == "length" {
           exemptArrayCopy(tbl, recv)
@@ -27140,9 +27057,8 @@ func siblingMethodOverFreeFunction(
   }
 }
 
-// Record the function a call through `fn` resolved to (`calleeSites`, D336),
-// under `methodCallSiteKey` of the callee: a bare or package-qualified path,
-// or a member of a package (`Alias.f`, `Pkg.f`).  A call inferred again
+// Record the function a call through `fn` resolved to under the call's node (`calleeByNode`, D336, D1731):
+// a bare or package-qualified path, or a member of a package (`Alias.f`, `Pkg.f`).  A call inferred again
 // replaces what an earlier inference recorded.
 func recordCalleeSite(tbl: in SymbolTable, fn: in Expr, sig: in ResolvedSignature, callNode: in Int): Unit {
   if isNoSourceSpan(fn.span) {
@@ -27164,7 +27080,7 @@ func recordCalleeSite(tbl: in SymbolTable, fn: in Expr, sig: in ResolvedSignatur
         val dotted = path.segments[0] + "." + name
         match symTableFuncDefPathKey(tbl, sig, dotted, false) {
           case Some(dp) -> {
-            recordCalleeSiteAs(tbl, calleeKey(fn), dp, sig, callNode)
+            recordCalleeNode(tbl, dp, sig, callNode)
             return
           }
           case None -> ()
@@ -27181,7 +27097,7 @@ func recordCalleeSite(tbl: in SymbolTable, fn: in Expr, sig: in ResolvedSignatur
       } else if symTableIsImportAlias(tbl, segs[0]) and symTableQualifiedFuncDefPathKey(tbl, sig, member) != "" {
         // `Alias.f(x)` through `import P as Alias`, or `Alias.Sub.f(x)`: the declaration at the
         // signature's span is the callee, whatever package path names it (a `pub use` facade too).
-        recordCalleeSiteAs(tbl, calleeKey(fn), symTableQualifiedFuncDefPathKey(tbl, sig, member), sig, callNode)
+        recordCalleeNode(tbl, symTableQualifiedFuncDefPathKey(tbl, sig, member), sig, callNode)
         return
       } else if segs.count == 1 and startsUppercase(segs[0]) {
         // `Type.f(x)` or the constructor shorthand `Type.new(...)`: a
@@ -27214,7 +27130,7 @@ func recordCalleeSite(tbl: in SymbolTable, fn: in Expr, sig: in ResolvedSignatur
     case _ -> return
   }
   match symTableFuncDefPathKey(tbl, sig, name, allowArity) {
-    case Some(dp) -> recordCalleeSiteAs(tbl, calleeKey(fn), dp, sig, callNode)
+    case Some(dp) -> recordCalleeNode(tbl, dp, sig, callNode)
     case None -> ()
   }
 }
@@ -27273,20 +27189,8 @@ func recordTypeAppliedCallee(tbl: in SymbolTable, inner: in Expr, sig: in Resolv
   }
 }
 
-// Record `dp`, the rendered DefPath of the function a call resolved to, under
-// the callee's site key and the call's node.
-func recordCalleeSiteAs(
-  tbl: in SymbolTable, key: in String, dp: in String, sig: in ResolvedSignature, callNode: in Int
-): Unit {
-  if tbl.calleeSites.containsKey(key) {
-    tbl.calleeSites.remove(key)
-  }
-  tbl.calleeSites.add(key, dp)
-  recordCalleeNode(tbl, dp, sig, callNode)
-}
-
-// The per-node half of `recordCalleeSiteAs`: the callee and its signature under the
-// call's `NodeId`, for the TIR builder (D361, D367).
+// Record `dp`, the rendered DefPath of the function a call resolved to, and its signature under the
+// call's `NodeId` (D361, D367).
 func recordCalleeNode(tbl: in SymbolTable, dp: in String, sig: in ResolvedSignature, callNode: in Int): Unit {
   if callNode > 0 {
     if tbl.calleeByNode.containsKey(callNode) {
@@ -27297,16 +27201,6 @@ func recordCalleeNode(tbl: in SymbolTable, dp: in String, sig: in ResolvedSignat
       tbl.callSigByNode.remove(callNode)
     }
     tbl.callSigByNode.add(callNode, sig)
-  }
-}
-
-// The `calleeSites` key of the callee `fn`: a path by its span alone, so a
-// call Mono renames to a specialisation (`f` to `f__Int`) keeps its site; a
-// member of a package by `methodCallSiteKey`.
-func calleeKey(fn: in Expr): String {
-  match fn.kind {
-    case EPath(path) -> recordCopySiteKey(path.span)
-    case _ -> methodCallSiteKey(fn)
   }
 }
 

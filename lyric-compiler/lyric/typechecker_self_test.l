@@ -12730,10 +12730,6 @@ test "== on a union, tuple or option that holds an array is built element by ele
   assertEqualInt(countDiagCode(parseCheck(fns), "T0153"), 1, "a function inside is still T0153")
 }
 
-// #7828: a method call that leaves out a defaulted argument records the
-// parameter count of the overload it resolved to, so every backend binds the
-// same overload; an overload taking exactly the written arguments wins over
-// one that fills the rest from defaults, as for a free function.
 // The DefPath key of the declaration each call resolved to (`Pkg::name(params)`, receiver included),
 // which the typed IR binds the call to.
 func calleeKeys(cr: in CheckResult): List[String] {
@@ -12758,6 +12754,9 @@ func calleesTaking(cr: in CheckResult, n: in Int): Int {
   count
 }
 
+// #7828: a method call that leaves out a defaulted argument records the overload it resolved to, so every
+// backend binds the same one; an overload taking exactly the written arguments wins over one that fills the
+// rest from defaults, as for a free function.
 test "a method call omitting a default records the resolved overload (#7828)" {
   val exactSrc = "package P\nrecord O {\n  n: Int\n  func m(self: in O, x: in Int, y: in Int = 2): Int { x + y }\n" +
     "  func m(self: in O, x: in Int): Int { x }\n}\nfunc g(o: in O): Int { o.m(1) }\n"
