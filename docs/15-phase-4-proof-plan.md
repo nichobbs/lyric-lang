@@ -783,7 +783,10 @@ Calls the verifier cannot follow fail closed or are over-approximated
   `Result`/`Option` matches where the case test holds and the payload
   matches `p` (a nested pattern included); `p`'s bindings are the payload
   (`Result!value`, `Result!error`, `Option!value`). Unguarded arms that
-  cover both cases end the match, so no `V0029` is reported for them. A type
+  cover both cases end the match, so no `V0029` is reported for them. Coverage
+  recurses into payload patterns, for user unions and enums too, so arms that
+  split a case between nested patterns (`Holds(Has(v))`, `Holds(Nothing)`)
+  cover it together (#10736). A type
   alias of `Result`, `Option` or `T?` (non-generic) has the datatype's sort.
   A type of the same name that the file declares or may import from outside
   `Std.*` is the user's own, never `Lyric!Result`/`Lyric!Option`, and its

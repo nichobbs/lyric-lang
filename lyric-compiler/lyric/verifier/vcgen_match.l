@@ -89,8 +89,7 @@ func buildMatchIte(
       )
     }
     case Some(cond) -> {
-      val isUnconditional = isTrueT(cond) or monadArmsComplete(env, scrutInfo.sort, arms, idx) or
-        caseArmsComplete(env, scrutInfo.sort, arms, idx)
+      val isUnconditional = isTrueT(cond) or caseArmsComplete(env, scrutInfo.sort, arms, idx)
       // Extend env with pattern bindings.
       val bindings = patternBindings(env, arm.pattern, scrutTerm)
       var armEnv = env
@@ -228,72 +227,6 @@ func monadPatternCond(
       }
     }
     case None -> None
-  }
-}
-
-// Whether the arms up to and including `idx`, those without a guard,
-// cover both cases of a standard `Result` or `Option` scrutinee, so the
-// arms after `idx` are never reached: the case an unguarded `Err(e)` arm
-// after an unguarded `Ok(v)` arm completes (#8168).
-func monadArmsComplete(env: in VEnv, scrutSort: in Sort, arms: in List[MatchArm], idx: in Int): Bool {
-  if not isResultSort(scrutSort) and not isOptionSort(scrutSort) {
-    return false
-  }
-  val first = if isResultSort(scrutSort) { "Ok" } else { "Some" }
-  val second = if isResultSort(scrutSort) { "Err" } else { "None" }
-  var haveFirst = false
-  var haveSecond = false
-  var i = 0
-  while i <= idx {
-    if isNone(arms[i].guard) {
-      val name = irrefutableMonadArm(env, scrutSort, arms[i].pattern)
-      if name == "*" {
-        return true
-      }
-      if name == first {
-        haveFirst = true
-      }
-      if name == second {
-        haveSecond = true
-      }
-    }
-    i = i + 1
-  }
-  haveFirst and haveSecond
-}
-
-// "*" for a pattern that matches every value, `Ok`, `Err`, `Some` or `None`
-// for one that matches every value of that case, "" otherwise.
-func irrefutableMonadArm(env: in VEnv, scrutSort: in Sort, pat: in Pattern): String {
-  match pat.kind {
-    case PParen(inner) -> irrefutableMonadArm(env, scrutSort, inner)
-    case PWildcard -> "*"
-    case PBinding(name, inner) -> {
-      if name == "None" and isNone(inner) and isOptionSort(scrutSort) {
-        return "None"
-      }
-      if bareNameBinds(env, scrutSort, name) {
-        match inner {
-          case Some(p) -> irrefutableMonadArm(env, scrutSort, p)
-          case None -> "*"
-        }
-      } else {
-        ""
-      }
-    }
-    case PConstructor(head, args) -> {
-      val noSubject = freshVar(env, "subject", scrutSort)
-      match monadPatternParts(scrutSort, head, args, noSubject) {
-        case Some(parts) -> {
-          match matchCondKind(env, sortOf(parts.payload), args[0].kind, parts.payload) {
-            case Some(inner) -> if isTrueT(inner) { parts.caseName } else { "" }
-            case None -> ""
-          }
-        }
-        case None -> ""
-      }
-    }
-    case _ -> ""
   }
 }
 
