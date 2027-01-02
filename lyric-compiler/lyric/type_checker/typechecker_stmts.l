@@ -337,9 +337,9 @@ func checkStatementHere(
             }
             case _ -> ""
           }
-          val openKey = if openName != "" { registerOpenBindingSite(sc, tbl, init, initType) } else { "" }
+          val openKey = if openName != "" { registerOpenBindingSite(sc, tbl, init, initType) } else { 0 }
           val bindTy = if checkLocalValPattern(tbl, diag, pat, initType) { tyErrorSilent() } else { initType }
-          if openKey != "" {
+          if openKey != 0 {
             scopeAdd(sc, ScopeBinding(name = openName, ty = initType, isMutable = false, openSite = openKey))
           } else {
             bindPattern(sc, tbl, sigs, pat, bindTy)
@@ -347,7 +347,7 @@ func checkStatementHere(
             // each name at an open element open to it (#7855).
             if openName == "" {
               val localKey = openSiteOfExpr(sc, init)
-              val tupleKey = if localKey != "" { localKey } else { registerOpenBindingSite(sc, tbl, init, initType) }
+              val tupleKey = if localKey != 0 { localKey } else { registerOpenBindingSite(sc, tbl, init, initType) }
               bindOpenTuplePattern(sc, tbl, pat, tupleKey)
             }
           }
@@ -389,7 +389,7 @@ func checkStatementHere(
               t
             }
           }
-          val openKey = match initOpt { case Some(e) -> registerOpenBindingSite(sc, tbl, e, initType); case None -> "" }
+          val openKey = match initOpt { case Some(e) -> registerOpenBindingSite(sc, tbl, e, initType); case None -> 0 }
           scopeAdd(sc, ScopeBinding(name = name, ty = initType, isMutable = true, openSite = openKey))
         }
         case Some(te) -> {

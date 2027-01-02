@@ -9175,7 +9175,7 @@ func resolveExprPath(
       case Some(csym) -> match csym.kind {
         case DKUnionCase(_, _) -> {
           recordRefNode(tbl, node, csym)
-          return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), span, false)
+          return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), span, 0, false)
         }
         case DKEnumCase(_, _) -> match packageEnumCaseValueType(tbl, pkg, name) {
           case Some(ct) -> {
@@ -9195,7 +9195,7 @@ func resolveExprPath(
     match symTableQualifiedCase(tbl, path.segments) {
       case Some(csym) -> {
         recordRefNode(tbl, node, csym)
-        return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), span, false)
+        return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), span, 0, false)
       }
       case None -> ()
     }
@@ -9346,7 +9346,7 @@ func resolveExprPath(
           // parent union with TyError type-args (uninferable without arguments).
           // The enclosing ECall arm re-infers with actual arg types and wins.
           recordRefNode(tbl, node, sym)
-          return inferUnionCaseConstruction(tbl, diag, sym, newList(), newList(), span, false)
+          return inferUnionCaseConstruction(tbl, diag, sym, newList(), newList(), span, 0, false)
         }
         // A val's or const's declared type, and an untyped val's initializer,
         // are written in the declaring package's scope, not the reading
@@ -9989,7 +9989,7 @@ func inferPropagate(
   val closed = joinOpenTypes(own, propagateOperandContext(own, sc.returnTy, unrefine(expected)))
   val ownOpen = not typeIsClosedOver(own, sc.genericNames)
   val takesContext = propagateOperandTakesContext(tbl, sc, inner)
-  val key = recordCopySiteKey(inner.span)
+  val key = inner.nodeId
   noteOperandBranchConstructions(tbl, inner)
   if typeIsClosedOver(closed, sc.genericNames) and (ownOpen or takesContext) {
     if ownOpen {
@@ -10004,7 +10004,7 @@ func inferPropagate(
       recordHoistOperandTypeOver(tbl, sc.genericNames, inner, closed, tyErrorSilent())
     }
   } else if takesContext and hoistBindsOperand(sc, inner) {
-    if not tbl.hoistOperandTypeSites.containsKey(key) and not tbl.openPropagateOperands.containsKey(key) {
+    if key != 0 and not tbl.hoistOperandTypeSites.containsKey(key) and not tbl.openPropagateOperands.containsKey(key) {
       val fallback = joinOpenTypes(closed, propagateOperandContext(own, sc.returnTy, propagateUnwrap(sc.returnTy)))
       tbl.openPropagateOperands.add(key, fallback)
     }
@@ -10050,8 +10050,8 @@ func noteOperandBranchOf(tbl: in SymbolTable, b: in ExprOrBlock): Unit {
       val v = stripExprParens(ve)
       match v.kind {
         case ECall(_, _) -> {
-          if not isNoSourceSpan(v.span) {
-            tbl.operandBranchCtors.add(recordCopySiteKey(v.span), true)
+          if v.nodeId != 0 {
+            tbl.operandBranchCtors.add(v.nodeId, true)
           }
         }
         case _ -> noteOperandBranchConstructions(tbl, v)
@@ -10198,7 +10198,7 @@ pub func resolvePropagateOperand(sc: in Scope, tbl: in SymbolTable, e: in Expr, 
   match e.kind {
     case EParen(inner) -> resolvePropagateOperand(sc, tbl, inner, succ)
     case EPropagate(inner) -> {
-      val key = recordCopySiteKey(inner.span)
+      val key = inner.nodeId
       if not tbl.openPropagateOperands.containsKey(key) {
         return
       }
@@ -10217,7 +10217,7 @@ pub func resolvePropagateOperand(sc: in Scope, tbl: in SymbolTable, e: in Expr, 
 // Record the closed type `t` for the open `?` operand `operand` keyed `key`.
 func recordPropagateOperandType(
   tbl: in SymbolTable,
-  key: in String,
+  key: in Int,
   operand: in Expr,
   t: in Type,
   typeParams: in List[String],
@@ -10239,7 +10239,7 @@ func dropPropagateFallback(tbl: in SymbolTable, e: in Expr): Unit {
   match e.kind {
     case EParen(inner) -> dropPropagateFallback(tbl, inner)
     case EPropagate(inner) -> {
-      val key = recordCopySiteKey(inner.span)
+      val key = inner.nodeId
       if tbl.openPropagateOperands.containsKey(key) {
         tbl.openPropagateOperands.remove(key)
         tbl.openPropagateOperands.add(key, tyErrorSilent())
@@ -10419,6 +10419,7 @@ func resolvePropagateCallArgs(
                 cargs,
                 boundArgTys,
                 fn.span,
+                fn.nodeId,
                 e.nodeId
               )
             }
@@ -12249,6 +12250,7 @@ func distinctCtorType(
   args: in List[CallArg],
   argTypes: in List[Type],
   span: in Span,
+  callNode: in Int,
 ): Option[Type] {
   val name = match fn.kind {
     case EPath(p) -> if p.segments.count == 1 { p.segments[0] } else { return None }
@@ -12306,7 +12308,7 @@ func distinctCtorType(
           )
           return Some(value = tyErrorFor(diag))
         }
-        noteUnsolvedDistinctCtor(sc, tbl, fn, did, sym.name, gnames, args, argTypes, targs, span)
+        noteUnsolvedDistinctCtor(sc, tbl, fn, did, sym.name, gnames, args, argTypes, targs, callNode)
         Some(value = dty)
       }
       case _ -> None
@@ -12329,9 +12331,9 @@ func noteUnsolvedDistinctCtor(
   args: in List[CallArg],
   argTypes: in List[Type],
   targs: in List[Type],
-  callSpan: in Span,
+  callNode: in Int,
 ): Unit {
-  if gnames.count == 0 or targs.count != gnames.count or isNoSourceSpan(fn.span) or fn.span.endPos.offset <= fn.span.startPos.offset {
+  if gnames.count == 0 or targs.count != gnames.count or fn.nodeId == 0 or isNoSourceSpan(fn.span) {
     return
   }
   val unsolved: List[String] = newList()
@@ -12347,7 +12349,7 @@ func noteUnsolvedDistinctCtor(
   if unsolved.count == 0 {
     return
   }
-  val key = recordCopySiteKey(fn.span)
+  val key = fn.nodeId
   if not tbl.unsolvedCallSites.containsKey(key) {
     tbl.unsolvedCallSites.add(
       key,
@@ -12356,7 +12358,7 @@ func noteUnsolvedDistinctCtor(
         unsolved = unsolved,
         generics = gnames,
         returnTy = TyUser(id = did, name = name, args = selfArgs),
-        callKey = recordCopySiteKey(callSpan),
+        callKey = callNode,
         span = fn.span,
         callerGenerics = sc.genericNames,
         indeterminate = callArgsIndeterminate(sc, args, argTypes),
@@ -13369,6 +13371,7 @@ func inferUnionCaseConstruction(
   args: in List[CallArg],
   argTypes: in List[Type],
   span: in Span,
+  callNode: in Int,
   checkMissingFields: in Bool,
 ): Type {
   match caseSym.kind {
@@ -13407,7 +13410,7 @@ func inferUnionCaseConstruction(
         recordCaseFieldWidenings(tbl, uc, ftypes, gnames, ownersOfKey(gnames, decl.name), targs, args, argTypes)
         val caseTy = TyUser(id = parentId, name = decl.name, args = targs)
         val _ = noteValueUnionCtor(tbl, caseTy, span, false)
-        noteNestedCtorFlow(tbl, uc, decl.name, parentId, gnames, ftypes, targs, args, span)
+        noteNestedCtorFlow(tbl, uc, decl.name, parentId, gnames, ftypes, targs, args, span, callNode)
         caseTy
       }
       case None -> tyErrorSilent()
@@ -13429,6 +13432,7 @@ func noteNestedCtorFlow(
   targs: in List[Type],
   args: in List[CallArg],
   span: in Span,
+  callNode: in Int,
 ): Unit {
   if gnames.count == 0 or isNoSourceSpan(span) or span.endPos.offset <= span.startPos.offset {
     return
@@ -13444,13 +13448,13 @@ func noteNestedCtorFlow(
     if ai >= 0 and ai < args.count {
       val child = stripExprParens(callArgExpr(args[ai]))
       val isCall = match child.kind { case ECall(_, _) -> true; case _ -> false }
-      if isCall {
-        val ckey = recordCopySiteKey(child.span)
+      if isCall and child.nodeId != 0 and callNode != 0 {
+        val ckey = child.nodeId
         if not tbl.callParents.containsKey(ckey) {
           tbl.callParents.add(
             ckey,
             CallParent(
-              parentKey = recordCopySiteKey(span),
+              parentKey = callNode,
               generics = gnames,
               genericOwners = ownersOfKey(gnames, unionName),
               returnTy = TyUser(id = parentId, name = unionName, args = selfArgs),
@@ -14821,7 +14825,7 @@ func inferMatchExprCore(
   // elements, and `Lyric.Tir.Build` binds the literal to a local annotated with
   // the resolved type.
   val scrutLocalKey = openSiteOfExpr(sc, scrutinee)
-  val scrutKey = if scrutLocalKey != "" { scrutLocalKey } else { registerOpenTupleSite(sc, tbl, scrutinee, st) }
+  val scrutKey = if scrutLocalKey != 0 { scrutLocalKey } else { registerOpenTupleSite(sc, tbl, scrutinee, st) }
   val armTypes: List[Type] = newList()
   val armSpans: List[Span] = newList()
   var ai = 0
@@ -15373,7 +15377,7 @@ pub func reportSilentTyErrors(tbl: in SymbolTable, diag: in List[Diagnostic]): U
 // object>` where the other branch built `Result<int, string>` — unverifiable
 // IL, and a `match` on the value that never recognised it.
 func recordLocalBranchType(tbl: in SymbolTable, init: in Expr, t: in Type): Unit {
-  if isNoSourceSpan(init.span) {
+  if init.nodeId == 0 or isNoSourceSpan(init.span) {
     return
   }
   val branching = match init.kind { case EIf(_, _, _, _) -> true; case EMatch(_, _) -> true; case _ -> false }
@@ -15385,7 +15389,7 @@ func recordLocalBranchType(tbl: in SymbolTable, init: in Expr, t: in Type): Unit
       if args.count == 0 or not typesAreClosed(args) {
         return
       }
-      val key = recordCopySiteKey(init.span)
+      val key = init.nodeId
       if tbl.localBindingTypeSites.containsKey(key) {
         return
       }
@@ -15405,7 +15409,7 @@ func recordLocalBranchType(tbl: in SymbolTable, init: in Expr, t: in Type): Unit
 // the enclosing declaration is spelled by its name, which names the same
 // parameter at the binding; a specialised copy substitutes it (#8205).
 func recordLocalFuncType(tbl: in SymbolTable, init: in Expr, t: in Type): Unit {
-  if isNoSourceSpan(init.span) {
+  if init.nodeId == 0 or isNoSourceSpan(init.span) {
     return
   }
   match unrefine(t) {
@@ -15417,7 +15421,7 @@ func recordLocalFuncType(tbl: in SymbolTable, init: in Expr, t: in Type): Unit {
       if isAsync or diverges {
         return
       }
-      val key = recordCopySiteKey(init.span)
+      val key = init.nodeId
       if tbl.localBindingTypeSites.containsKey(key) {
         return
       }
@@ -15447,12 +15451,12 @@ func recordLocalFuncType(tbl: in SymbolTable, init: in Expr, t: in Type): Unit {
 // binding is not open: its initializer is neither an evidence-free
 // construction nor a tuple literal whose open elements all are (or are open
 // locals), or its type is already closed.
-pub func registerOpenBindingSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, initTy: in Type): String {
+pub func registerOpenBindingSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, initTy: in Type): Int {
   if isEvidenceFreeOpenInit(tbl, init, initTy) {
-    return addOpenBindingSite(tbl, init, unrefine(initTy), "")
+    return addOpenBindingSite(tbl, init, unrefine(initTy), 0)
   }
   val srcKey = openSiteOfExpr(sc, init)
-  if srcKey != "" {
+  if srcKey != 0 {
     return registerOpenAliasSite(sc, tbl, init, initTy, srcKey)
   }
   registerOpenTupleSite(sc, tbl, init, initTy)
@@ -15465,18 +15469,18 @@ pub func registerOpenBindingSite(sc: in Scope, tbl: in SymbolTable, init: in Exp
 // one), so a type noted on the alias reaches the source's sites, and the
 // alias's annotation is the source's type, resolved from whatever evidence
 // reached it through either name.
-func registerOpenAliasSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, initTy: in Type, srcKey: in String): String {
-  if isNoSourceSpan(init.span) or init.span.endPos.offset <= init.span.startPos.offset {
-    return ""
+func registerOpenAliasSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, initTy: in Type, srcKey: in Int): Int {
+  if init.nodeId == 0 or isNoSourceSpan(init.span) or init.span.endPos.offset <= init.span.startPos.offset {
+    return 0
   }
-  val key = recordCopySiteKey(init.span)
+  val key = init.nodeId
   if tbl.openBindingSites.containsKey(key) {
     return key
   }
   match mapGet(tbl.openBindingSites, srcKey) {
-    case None -> ""
+    case None -> 0
     case Some(src) -> {
-      val childKeys: List[String] = newList()
+      val childKeys: List[Int] = newList()
       val childPaths: List[List[Int]] = newList()
       if src.childKeys.count > 0 {
         var ci = 0
@@ -15498,6 +15502,7 @@ func registerOpenAliasSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, ini
       tbl.openBindingSites.add(
         key,
         OpenBindingSite(
+          key = key,
           initSpan = init.span,
           initTy = unrefine(initTy),
           sinkTy = newList(),
@@ -15508,7 +15513,7 @@ func registerOpenAliasSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, ini
           storeConflict = newList(),
           childKeys = childKeys,
           childPaths = childPaths,
-          parentKey = "",
+          parentKey = 0,
           hoistExprs = newList(),
           hoistPaths = newList(),
           typeParams = typeParams,
@@ -15580,12 +15585,13 @@ func isStdMonadCaseCtor(tbl: in SymbolTable, fn: in Expr, t: in Type): Bool {
 // Register the open site of `init`, of the (unrefined) type `ty`, keyed by
 // its span, unless it is registered already; `parentKey` is the tuple site
 // owning it, or "".
-func addOpenBindingSite(tbl: in SymbolTable, init: in Expr, ty: in Type, parentKey: in String): String {
-  val key = recordCopySiteKey(init.span)
-  if not tbl.openBindingSites.containsKey(key) {
+func addOpenBindingSite(tbl: in SymbolTable, init: in Expr, ty: in Type, parentKey: in Int): Int {
+  val key = init.nodeId
+  if key != 0 and not tbl.openBindingSites.containsKey(key) {
     tbl.openBindingSites.add(
       key,
       OpenBindingSite(
+        key = key,
         initSpan = init.span,
         initTy = ty,
         sinkTy = newList(),
@@ -15620,13 +15626,13 @@ func addOpenBindingSite(tbl: in SymbolTable, init: in Expr, ty: in Type, parentK
 // own uses count too.  The tuple's annotation is its type with every
 // child's resolved type in place, and is written only once every child has
 // one.
-func registerOpenTupleSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, initTy: in Type): String {
-  if isNoSourceSpan(init.span) or init.span.endPos.offset <= init.span.startPos.offset {
-    return ""
+func registerOpenTupleSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, initTy: in Type): Int {
+  if init.nodeId == 0 or isNoSourceSpan(init.span) or init.span.endPos.offset <= init.span.startPos.offset {
+    return 0
   }
   val t = unrefine(initTy)
   if typeIsClosed(t) {
-    return ""
+    return 0
   }
   match stripExprParens(init).kind {
     case ETuple(elems) -> match t {
@@ -15634,17 +15640,17 @@ func registerOpenTupleSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, ini
         val noPath: List[Int] = newList()
         val cands = OpenTupleChildren(exprs = newList(), tys = newList(), paths = newList(), localKeys = newList())
         if ets.count != elems.count or not collectOpenTupleChildren(sc, tbl, elems, ets, noPath, cands) {
-          return ""
+          return 0
         }
-        val key = recordCopySiteKey(init.span)
+        val key = init.nodeId
         if tbl.openBindingSites.containsKey(key) {
           return key
         }
-        val childKeys: List[String] = newList()
+        val childKeys: List[Int] = newList()
         var ci = 0
         while ci < cands.exprs.count {
           childKeys.add(
-            if cands.localKeys[ci] != "" {
+            if cands.localKeys[ci] != 0 {
               cands.localKeys[ci]
             } else {
               addOpenBindingSite(tbl, cands.exprs[ci], cands.tys[ci], key)
@@ -15665,6 +15671,7 @@ func registerOpenTupleSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, ini
         tbl.openBindingSites.add(
           key,
           OpenBindingSite(
+            key = key,
             initSpan = init.span,
             initTy = t,
             sinkTy = newList(),
@@ -15675,7 +15682,7 @@ func registerOpenTupleSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, ini
             storeConflict = newList(),
             childKeys = childKeys,
             childPaths = childPaths,
-            parentKey = "",
+            parentKey = 0,
             hoistExprs = hoistExprs,
             hoistPaths = hoistPaths,
             typeParams = typeParams,
@@ -15685,9 +15692,9 @@ func registerOpenTupleSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, ini
         )
         key
       }
-      case _ -> ""
+      case _ -> 0
     }
-    case _ -> ""
+    case _ -> 0
   }
 }
 
@@ -15698,7 +15705,7 @@ record OpenTupleChildren {
   exprs: List[Expr]
   tys: List[Type]
   paths: List[List[Int]]
-  localKeys: List[String]
+  localKeys: List[Int]
 }
 
 // Collect into `acc` each open element of the tuple literal `elems` (at
@@ -15727,7 +15734,7 @@ func collectOpenTupleChildren(
         }
         case _ -> {
           val localKey = openSiteOfExpr(sc, el)
-          if localKey != "" or isEvidenceFreeOpenInit(tbl, el, et) {
+          if localKey != 0 or isEvidenceFreeOpenInit(tbl, el, et) {
             acc.exprs.add(el)
             acc.tys.add(et)
             acc.paths.add(here)
@@ -15893,8 +15900,8 @@ func exprIsHoistExempt(sc: in Scope, e: in Expr): Bool {
 // `e` flows into fixes `E`, and `resolveOpenBindingSites` folds it into the
 // local's type, so the local is declared at the closed type rather than
 // reaching a backend open.
-pub func bindOpenCasePattern(sc: in Scope, tbl: in SymbolTable, pat: in Pattern, key: in String): Unit {
-  if key == "" {
+pub func bindOpenCasePattern(sc: in Scope, tbl: in SymbolTable, pat: in Pattern, key: in Int): Unit {
+  if key == 0 {
     return
   }
   val target = openAliasTarget(tbl, key)
@@ -15906,7 +15913,7 @@ pub func bindOpenCasePattern(sc: in Scope, tbl: in SymbolTable, pat: in Pattern,
 
 // The site an alias site (`registerOpenAliasSite`) stands for: the plain site
 // it holds as its one child at the empty position, else `key` itself.
-func openAliasTarget(tbl: in SymbolTable, key: in String): String {
+func openAliasTarget(tbl: in SymbolTable, key: in Int): Int {
   var cur = key
   var guard = 0
   while guard < 16 {
@@ -15924,7 +15931,7 @@ func openAliasTarget(tbl: in SymbolTable, key: in String): String {
 }
 
 func bindOpenCasePatternAt(
-  sc: in Scope, tbl: in SymbolTable, key: in String, site: in OpenBindingSite, pat: in Pattern
+  sc: in Scope, tbl: in SymbolTable, key: in Int, site: in OpenBindingSite, pat: in Pattern
 ): Unit {
   match pat.kind {
     case PParen(inner) -> bindOpenCasePatternAt(sc, tbl, key, site, inner)
@@ -15970,7 +15977,7 @@ func bindOpenCasePatternAt(
 func bindOpenCaseArg(
   sc: in Scope,
   tbl: in SymbolTable,
-  key: in String,
+  key: in Int,
   site: in OpenBindingSite,
   argPat: in Pattern,
   fty: in Type,
@@ -15992,14 +15999,15 @@ func bindOpenCaseArg(
         }
         k = k + 1
       }
-      if gi < 0 or typeIsClosed(siteTargs[gi]) or isNoSourceSpan(argPat.span) or argPat.span.endPos.offset <= argPat.span.startPos.offset {
+      if gi < 0 or argPat.nodeId == 0 or typeIsClosed(siteTargs[gi]) or isNoSourceSpan(argPat.span) or argPat.span.endPos.offset <= argPat.span.startPos.offset {
         return
       }
-      val argKey = recordCopySiteKey(argPat.span)
+      val argKey = argPat.nodeId
       if not tbl.openBindingSites.containsKey(argKey) {
         tbl.openBindingSites.add(
           argKey,
           OpenBindingSite(
+            key = argKey,
             initSpan = argPat.span,
             initTy = tyErrorSilent(),
             sinkTy = newList(),
@@ -16083,8 +16091,8 @@ func foldOpenCaseArgs(tbl: in SymbolTable): Unit {
 // position of one of the site's children is open to that child (#7855), and
 // each name it binds to a tuple holding children (the whole value, or a
 // nested sub-tuple) is open to a site of its own over those children (#7863).
-pub func bindOpenTuplePattern(sc: in Scope, tbl: in SymbolTable, pat: in Pattern, key: in String): Unit {
-  if key == "" {
+pub func bindOpenTuplePattern(sc: in Scope, tbl: in SymbolTable, pat: in Pattern, key: in Int): Unit {
+  if key == 0 {
     return
   }
   match mapGet(tbl.openBindingSites, key) {
@@ -16099,7 +16107,7 @@ pub func bindOpenTuplePattern(sc: in Scope, tbl: in SymbolTable, pat: in Pattern
 func bindOpenTuplePatternAt(
   sc: in Scope,
   tbl: in SymbolTable,
-  key: in String,
+  key: in Int,
   site: in OpenBindingSite,
   pat: in Pattern,
   path: in List[Int],
@@ -16114,8 +16122,8 @@ func bindOpenTuplePatternAt(
       }
     }
     case PBinding(name, None) -> if name != "_" and not isConstructorPatternName(tbl, name) {
-      val nameKey = if path.count == 0 { key } else { openSiteAtPath(tbl, key, site, pat.span, path) }
-      if nameKey == "" {
+      val nameKey = if path.count == 0 { key } else { openSiteAtPath(tbl, key, site, pat.span, pat.nodeId, path) }
+      if nameKey == 0 {
         return
       }
       match scopeTryFind(sc, name) {
@@ -16135,9 +16143,14 @@ func bindOpenTuplePatternAt(
 // owned by `key` and with each child at its position below `path`.  "" when
 // nothing open is at or under `path`.
 func openSiteAtPath(
-  tbl: in SymbolTable, key: in String, site: in OpenBindingSite, sp: in Span, path: in List[Int]
-): String {
-  val subKeys: List[String] = newList()
+  tbl: in SymbolTable,
+  key: in Int,
+  site: in OpenBindingSite,
+  sp: in Span,
+  patNode: in Int,
+  path: in List[Int],
+): Int {
+  val subKeys: List[Int] = newList()
   val subPaths: List[List[Int]] = newList()
   var ci = 0
   while ci < site.childKeys.count {
@@ -16151,10 +16164,10 @@ func openSiteAtPath(
     }
     ci = ci + 1
   }
-  if subKeys.count == 0 or isNoSourceSpan(sp) or sp.endPos.offset <= sp.startPos.offset {
-    return ""
+  if subKeys.count == 0 or patNode == 0 or isNoSourceSpan(sp) or sp.endPos.offset <= sp.startPos.offset {
+    return 0
   }
-  val subKey = recordCopySiteKey(sp)
+  val subKey = patNode
   if tbl.openBindingSites.containsKey(subKey) {
     return subKey
   }
@@ -16163,6 +16176,7 @@ func openSiteAtPath(
       tbl.openBindingSites.add(
         subKey,
         OpenBindingSite(
+          key = subKey,
           initSpan = sp,
           initTy = unrefine(subTy),
           sinkTy = newList(),
@@ -16183,7 +16197,7 @@ func openSiteAtPath(
       )
       subKey
     }
-    case None -> ""
+    case None -> 0
   }
 }
 
@@ -16237,18 +16251,18 @@ func lastNameOfPathExpr(e: in Expr): String {
 
 // The open-site key of the local `e` names, or "" when `e` is not a bare
 // name bound to an open binding.
-func openSiteOfExpr(sc: in Scope, e: in Expr): String {
+func openSiteOfExpr(sc: in Scope, e: in Expr): Int {
   match e.kind {
     case EParen(inner) -> openSiteOfExpr(sc, inner)
     case EPath(p) -> if p.segments.count == 1 {
       match scopeTryFind(sc, p.segments[0]) {
         case Some(b) -> b.openSite
-        case None -> ""
+        case None -> 0
       }
     } else {
-      ""
+      0
     }
-    case _ -> ""
+    case _ -> 0
   }
 }
 
@@ -16263,7 +16277,7 @@ func openSiteOfExpr(sc: in Scope, e: in Expr): String {
 // the first store win; a later one that disagrees marks the kind
 // conflicting, and a conflicting kind is not used.
 func noteOpenBindingType(
-  tbl: in SymbolTable, key: in String, t: in Type, isSink: in Bool, typeParams: in List[String]
+  tbl: in SymbolTable, key: in Int, t: in Type, isSink: in Bool, typeParams: in List[String]
 ): Unit {
   match mapGet(tbl.openBindingSites, key) {
     case None -> ()
@@ -16563,7 +16577,7 @@ func typeExprForOpenBinding(tbl: in SymbolTable, t: in Type, sp: in Span, typePa
 func exprMayCarryOpenBinding(sc: in Scope, e: in Expr): Bool {
   match e.kind {
     case EParen(inner) -> exprMayCarryOpenBinding(sc, inner)
-    case EPath(_) -> openSiteOfExpr(sc, e) != ""
+    case EPath(_) -> openSiteOfExpr(sc, e) != 0
     case ECall(_, cargs) -> {
       var i = 0
       while i < cargs.count {
@@ -16791,7 +16805,7 @@ pub func noteOpenBindingAdd(sc: in Scope, tbl: in SymbolTable, recv: in Expr, ar
     return
   }
   val key = openSiteOfExpr(sc, recv)
-  if key == "" {
+  if key == 0 {
     return
   }
   match mapGet(tbl.openBindingSites, key) {
@@ -17061,11 +17075,11 @@ pub func noteOpenBindingAssign(
   match target.kind {
     case EPath(_) -> {
       val key = openSiteOfExpr(sc, target)
-      if key != "" {
+      if key != 0 {
         noteOpenBindingType(tbl, key, valueTy, false, sc.genericNames)
       }
     }
-    case EIndex(recv, idxs) -> if idxs.count == 1 and openSiteOfExpr(sc, recv) != "" {
+    case EIndex(recv, idxs) -> if idxs.count == 1 and openSiteOfExpr(sc, recv) != 0 {
       val scratch: List[Diagnostic] = newList()
       val argTys: List[Type] = newList()
       if openBindingInitArity(tbl, openSiteOfExpr(sc, recv)) == 2 {
@@ -17079,7 +17093,7 @@ pub func noteOpenBindingAssign(
 }
 
 // How many type arguments the open binding `key`'s type has.
-func openBindingInitArity(tbl: in SymbolTable, key: in String): Int {
+func openBindingInitArity(tbl: in SymbolTable, key: in Int): Int {
   match mapGet(tbl.openBindingSites, key) {
     case Some(site) -> match site.initTy { case TyUser(_, _, a) -> a.count; case _ -> 0 }
     case None -> 0
@@ -17101,7 +17115,7 @@ pub func resolveOpenBindingSites(tbl: in SymbolTable): Unit {
   var i = 0
   while i < keys.count {
     match mapGet(tbl.openBindingSites, keys[i]) {
-      case Some(site) -> if site.parentKey != "" {
+      case Some(site) -> if site.parentKey != 0 {
         if site.childKeys.count > 0 {
           val _ = resolveOpenTupleSite(tbl, site)
         }
@@ -17145,7 +17159,7 @@ func openSiteChoice(site: in OpenBindingSite): Int {
 // The resolved type of the open site `key`, when its uses fixed one: an
 // element site's chosen sink or store, or a tuple site's own type with each
 // child's resolved type in place.
-func openSiteResolvedType(tbl: in SymbolTable, key: in String): Option[Type] {
+func openSiteResolvedType(tbl: in SymbolTable, key: in Int): Option[Type] {
   match mapGet(tbl.openBindingSites, key) {
     case Some(site) -> if site.childKeys.count > 0 {
       var t = site.initTy
@@ -17176,7 +17190,7 @@ func openSiteResolvedType(tbl: in SymbolTable, key: in String): Option[Type] {
 // in it too, as `recordHoistedOperands` records an operand whose position's
 // type is known while checking.
 func resolveOpenTupleSite(tbl: in SymbolTable, site: in OpenBindingSite): Option[TypeExpr] {
-  match openSiteResolvedType(tbl, recordCopySiteKey(site.initSpan)) {
+  match openSiteResolvedType(tbl, site.key) {
     case Some(t) -> {
       if not typeIsClosedOver(t, site.typeParams) {
         return None
@@ -17549,6 +17563,9 @@ func recordHoistOperandTypeOver(
   own: in Type,
   expected: in Type,
 ): Unit {
+  if e.nodeId == 0 {
+    return
+  }
   val sp = e.span
   val shaped = shapedOperandType(tbl, e, own, expected)
   val t = match shaped { case Some(st) -> st; case None -> joinOpenTypes(own, unrefine(expected)) }
@@ -17558,7 +17575,7 @@ func recordHoistOperandTypeOver(
   }
   match typeExprForOpenBinding(tbl, t, sp, typeParams) {
     case Some(te) -> {
-      val key = recordCopySiteKey(sp)
+      val key = e.nodeId
       val rendered = renderType(t)
       match mapGet(tbl.hoistOperandTypeSites, key) {
         case Some(prev) -> if (prev.rendered != rendered or prev.operandKind != exprKindTag(e)) and not prev.conflicting {
@@ -17874,12 +17891,12 @@ func pickAtClosedReceiver(
   args: in List[CallArg],
   argTypes: in List[Type],
   ambiguous: in List[ResolvedSignature],
-  callSpan: in Span,
+  callNode: in Int,
 ): Option[MethodCallPick] {
   if pick.isNone() or not openCallReceiver(sc, fn, Some(value = recvTy)) {
     return pick
   }
-  val resultExpected = match mapGet(tbl.methodCallResultExpected, recordCopySiteKey(callSpan)) {
+  val resultExpected = match mapGet(tbl.methodCallResultExpected, callNode) {
     case Some(rx) -> rx
     case None -> tyErrorSilent()
   }
@@ -18846,6 +18863,7 @@ func directCallType(
         args,
         argTypes,
         fn.span,
+        fn.nodeId,
         0
       )
       bindValueGenericCall(tbl, diag, dottedFn, args, argTypes, ret)
@@ -19369,6 +19387,7 @@ func recordDottedGenericMethodCall(
     fullArgs,
     fullArgTypes,
     fn.span,
+    fn.nodeId,
     0
   )
   bindValueGenericCall(tbl, diag, dottedFn, fullArgs, fullArgTypes, instRet)
@@ -19751,6 +19770,7 @@ func recordGenericCallTypeArgs(
   args: in List[CallArg],
   argTypes: in List[Type],
   sp: in Span,
+  calleeNode: in Int,
   callNode: in Int,
 ): Unit {
   if sig.generics.count == 0 {
@@ -19771,10 +19791,10 @@ func recordGenericCallTypeArgs(
     return
   }
   recordGenericArgsNode(tbl, genericNames, valueParams, allTargs, callNode)
-  if isNoSourceSpan(sp) or sp.endPos.offset <= sp.startPos.offset {
+  if calleeNode == 0 {
     return
   }
-  recordGenericTypeArgsSite(tbl, genericNames, sig.generics, valueParams, allTargs, sp)
+  recordGenericTypeArgsSite(tbl, genericNames, sig.generics, valueParams, allTargs, sp, calleeNode)
 }
 
 // Record the type arguments `allTargs` (one per generic of the callee, in
@@ -19786,6 +19806,7 @@ func recordGenericTypeArgsSite(
   valueParams: in List[String],
   allTargs: in List[Type],
   sp: in Span,
+  calleeNode: in Int,
 ): Unit {
   // A value generic parameter is bound by `bindValueGenericCall`, not here;
   // only the type parameters are recorded.
@@ -19820,7 +19841,7 @@ func recordGenericTypeArgsSite(
   }
   match typeExprsForRefV(tbl, targs, sp, mentionsVars, true) {
     case Some(tes) -> {
-      val key = recordCopySiteKey(sp)
+      val key = calleeNode
       val renderedArgs: List[String] = newList()
       var ri = 0
       while ri < targs.count {
@@ -19891,7 +19912,10 @@ func noteCallExpected(tbl: in SymbolTable, e: in Expr, expected: in Type): Unit 
       case _ -> ()
     }
     case ECall(_, _) -> {
-      val key = recordCopySiteKey(e.span)
+      val key = e.nodeId
+      if key == 0 {
+        return
+      }
       match mapGet(tbl.callExpectedSeen, key) {
         case Some(prev) -> if (typeIsClosed(expected) and not typeIsClosed(prev)) or (typeHasUnsolved(prev) and not typeHasUnsolved(expected)) {
           tbl.callExpectedSeen.remove(key)
@@ -19961,7 +19985,7 @@ func noteUnsolvedCall(
   sig: in ResolvedSignature,
   args: in List[CallArg],
   argTypes: in List[Type],
-  callSpan: in Span,
+  callNode: in Int,
 ): Unit {
   val p = match fn.kind { case EPath(p0) -> p0; case _ -> return }
   if p.segments.count > 1 {
@@ -19986,7 +20010,7 @@ func noteUnsolvedCall(
     None,
     args,
     argTypes,
-    callSpan
+    callNode
   )
 }
 
@@ -20001,7 +20025,7 @@ func noteUnsolvedQualifiedCall(
   sig: in ResolvedSignature,
   args: in List[CallArg],
   argTypes: in List[Type],
-  callSpan: in Span,
+  callNode: in Int,
 ): Unit {
   match fn.kind {
     case EMember(recv, member) -> {
@@ -20012,7 +20036,7 @@ func noteUnsolvedQualifiedCall(
       if sig.originPackage.length == 0 or not pkgNameEndsWith(sig.originPackage, segs) {
         return
       }
-      noteUnsolvedCallNamed(sc, tbl, fn, member, MethodCallPick(sig = sig, fullSig = None), None, args, argTypes, callSpan)
+      noteUnsolvedCallNamed(sc, tbl, fn, member, MethodCallPick(sig = sig, fullSig = None), None, args, argTypes, callNode)
     }
     case _ -> ()
   }
@@ -20030,10 +20054,10 @@ func noteUnsolvedMethodCall(
   recvTy: in Type,
   args: in List[CallArg],
   argTypes: in List[Type],
-  callSpan: in Span,
+  callNode: in Int,
 ): Unit {
   val member = match fn.kind { case EMember(_, m) -> m; case _ -> return }
-  noteUnsolvedCallNamed(sc, tbl, fn, member, pick, Some(value = recvTy), args, argTypes, callSpan)
+  noteUnsolvedCallNamed(sc, tbl, fn, member, pick, Some(value = recvTy), args, argTypes, callNode)
 }
 
 // Whether the receiver of a method call fixes the type parameter `gi` of the
@@ -20079,7 +20103,7 @@ func noteUnsolvedCallNamed(
   recvTy: in Option[Type],
   args: in List[CallArg],
   argTypes: in List[Type],
-  callSpan: in Span,
+  callNode: in Int,
 ): Unit {
   val sig = pick.sig
   // An extern generic of no package has no declaration to specialise from (D356).  A generic of the package itself is
@@ -20089,7 +20113,7 @@ func noteUnsolvedCallNamed(
   if sig.generics.count == 0 or (not sig.hostBound and sig.originPackage.length == 0) {
     return
   }
-  if isNoSourceSpan(fn.span) or fn.span.endPos.offset <= fn.span.startPos.offset or args.count > sig.params.count {
+  if fn.nodeId == 0 or isNoSourceSpan(fn.span) or fn.span.endPos.offset <= fn.span.startPos.offset or args.count > sig.params.count {
     return
   }
   val isMethod = match recvTy { case Some(_) -> true; case None -> false }
@@ -20116,7 +20140,7 @@ func noteUnsolvedCallNamed(
     return
   }
   val indeterminate = callArgsIndeterminate(sc, args, argTypes)
-  val key = recordCopySiteKey(fn.span)
+  val key = fn.nodeId
   if not tbl.unsolvedCallSites.containsKey(key) {
     tbl.unsolvedCallSites.add(
       key,
@@ -20125,7 +20149,7 @@ func noteUnsolvedCallNamed(
         unsolved = unsolved,
         generics = sig.generics,
         returnTy = sig.returnTy,
-        callKey = recordCopySiteKey(callSpan),
+        callKey = callNode,
         span = fn.span,
         callerGenerics = sc.genericNames,
         indeterminate = indeterminate,
@@ -20144,7 +20168,7 @@ func callArgsIndeterminate(sc: in Scope, args: in List[CallArg], argTypes: in Li
   var ai = 0
   while ai < args.count {
     val ae = callArgExpr(args[ai])
-    if (ai < argTypes.count and typeIsHole(argTypes[ai])) or openSiteOfExpr(sc, ae) != "" {
+    if (ai < argTypes.count and typeIsHole(argTypes[ai])) or openSiteOfExpr(sc, ae) != 0 {
       return true
     }
     if ai < argTypes.count and typeHasUnsolved(argTypes[ai]) and argIsReadOfOpenType(sc, ae) {
@@ -20168,9 +20192,9 @@ func noteUnsolvedCaseCtor(
   args: in List[CallArg],
   argTypes: in List[Type],
   caseTy: in Type,
-  callSpan: in Span,
+  callNode: in Int,
 ): Unit {
-  if isNoSourceSpan(fn.span) or fn.span.endPos.offset <= fn.span.startPos.offset {
+  if fn.nodeId == 0 or isNoSourceSpan(fn.span) or fn.span.endPos.offset <= fn.span.startPos.offset {
     return
   }
   val fname = match fn.kind {
@@ -20203,7 +20227,7 @@ func noteUnsolvedCaseCtor(
   if unsolved.count == 0 {
     return
   }
-  val key = recordCopySiteKey(fn.span)
+  val key = fn.nodeId
   if not tbl.unsolvedCallSites.containsKey(key) {
     tbl.unsolvedCallSites.add(
       key,
@@ -20212,7 +20236,7 @@ func noteUnsolvedCaseCtor(
         unsolved = unsolved,
         generics = gnames,
         returnTy = TyUser(id = parentId, name = decl.name, args = selfArgs),
-        callKey = recordCopySiteKey(callSpan),
+        callKey = callNode,
         span = fn.span,
         callerGenerics = sc.genericNames,
         indeterminate = callArgsIndeterminate(sc, args, argTypes),
@@ -20267,7 +20291,7 @@ func noteNestedCallFlow(
   sig: in ResolvedSignature,
   args: in List[CallArg],
   argTypes: in List[Type],
-  callSpan: in Span,
+  callNode: in Int,
 ): Unit {
   if sig.generics.count == 0 or args.count > sig.params.count {
     return
@@ -20300,19 +20324,19 @@ func noteNestedCallFlow(
         case _ -> ()
       }
       val isCall = match child.kind { case ECall(_, _) -> true; case _ -> false }
-      if isCall {
+      if isCall and child.nodeId != 0 and callNode != 0 {
         if not computed {
           val noRecv: Option[Type] = None
           ownTargs = sigCallTypeArgsInOrder(sig, noRecv, srcIdx, argTypes)
           computed = true
         }
         if ownTargs.count == sig.generics.count {
-          val ckey = recordCopySiteKey(child.span)
+          val ckey = child.nodeId
           if not tbl.callParents.containsKey(ckey) {
             tbl.callParents.add(
               ckey,
               CallParent(
-                parentKey = recordCopySiteKey(callSpan),
+                parentKey = callNode,
                 generics = sig.generics,
                 genericOwners = sig.genericOwners,
                 returnTy = sig.returnTy,
@@ -20331,7 +20355,7 @@ func noteNestedCallFlow(
 // The type expected of the call at `key`: what a position gave it, else the
 // parameter of the generic call it is an argument of, with that call's holes
 // solved from its own expected type.
-func effectiveCallExpected(tbl: in SymbolTable, key: in String, depth: in Int): Option[Type] {
+func effectiveCallExpected(tbl: in SymbolTable, key: in Int, depth: in Int): Option[Type] {
   match mapGet(tbl.callExpectedSeen, key) {
     case Some(seen) -> if not typeHasUnsolved(seen) { return Some(value = seen) }
     case None -> ()
@@ -20412,19 +20436,19 @@ pub func reportUnsolvedTypeArgs(tbl: in SymbolTable, diag: in List[Diagnostic]):
 // open are the expected type's solution, recorded like the ones its arguments
 // bound so the monomorphiser reads them (`fillCheckedTypeArgsMono`) instead of
 // guessing from its own view of the context.
-func recordExpectedSolution(tbl: in SymbolTable, key: in String, site: in UnsolvedCallSite): Unit {
+func recordExpectedSolution(tbl: in SymbolTable, key: in Int, site: in UnsolvedCallSite): Unit {
   if tbl.genericCallTypeArgSites.containsKey(key) or tbl.openBindingSites.containsKey(site.callKey) {
     return
   }
   match effectiveCallExpected(tbl, site.callKey, 0) {
-    case Some(expected) -> recordSolutionFrom(tbl, site, expected)
+    case Some(expected) -> recordSolutionFrom(tbl, key, site, expected)
     case None -> ()
   }
 }
 
 // The type arguments `site`'s unsolved parameters take when its result is `expected`, recorded like the ones its arguments
 // bound.  Nothing is recorded when `expected` leaves one open.
-func recordSolutionFrom(tbl: in SymbolTable, site: in UnsolvedCallSite, expected: in Type): Unit {
+func recordSolutionFrom(tbl: in SymbolTable, key: in Int, site: in UnsolvedCallSite, expected: in Type): Unit {
   if site.argTargs.count != site.generics.count {
     return
   }
@@ -20447,7 +20471,7 @@ func recordSolutionFrom(tbl: in SymbolTable, site: in UnsolvedCallSite, expected
     }
     gi = gi + 1
   }
-  recordGenericTypeArgsSite(tbl, site.callerGenerics, site.generics, site.valueGenerics, all, site.span)
+  recordGenericTypeArgsSite(tbl, site.callerGenerics, site.generics, site.valueGenerics, all, site.span, key)
 }
 
 // A method call on the result of a generic call (`emptyBox().orDefault(5)`) fixes the receiver's type arguments from its own
@@ -20455,17 +20479,17 @@ func recordSolutionFrom(tbl: in SymbolTable, site: in UnsolvedCallSite, expected
 func recordReceiverCallSolution(tbl: in SymbolTable, fn: in Expr, closedRecv: in Type): Unit {
   val recv = match fn.kind { case EMember(r, _) -> r; case _ -> return }
   val rfn = match recv.kind { case ECall(f, _) -> f; case _ -> return }
-  val key = recordCopySiteKey(rfn.span)
+  val key = rfn.nodeId
   if tbl.genericCallTypeArgSites.containsKey(key) {
     return
   }
   match mapGet(tbl.unsolvedCallSites, key) {
-    case Some(site) -> if not site.ctor and not site.indeterminate { recordSolutionFrom(tbl, site, closedRecv) }
+    case Some(site) -> if not site.ctor and not site.indeterminate { recordSolutionFrom(tbl, key, site, closedRecv) }
     case None -> ()
   }
 }
 
-func unsolvedCallFixed(tbl: in SymbolTable, key: in String, site: in UnsolvedCallSite): Bool {
+func unsolvedCallFixed(tbl: in SymbolTable, key: in Int, site: in UnsolvedCallSite): Bool {
   if tbl.genericCallTypeArgSites.containsKey(key) {
     return true
   }
@@ -21606,7 +21630,7 @@ func inferExprCore(
                   args,
                   argTypes,
                   ambiguousPick,
-                  e.span
+                  e.nodeId
                 )
                 recordMethodCalleeNode(tbl, e.nodeId, methodPick, rt3, memberName)
                 recordGenericIfaceResult(tbl, e.span, methodPick, rt3)
@@ -21730,7 +21754,7 @@ func inferExprCore(
                   args,
                   di,
                   pExp,
-                  match mapGet(tbl.methodCallResultExpected, recordCopySiteKey(e.span)) {
+                  match mapGet(tbl.methodCallResultExpected, e.nodeId) {
                     case Some(rx) -> rx
                     case None -> tyErrorSilent()
                   }
@@ -21768,6 +21792,7 @@ func inferExprCore(
                     args,
                     boundArgTys,
                     fn.span,
+                    fn.nodeId,
                     e.nodeId
                   )
                 }
@@ -21859,7 +21884,7 @@ func inferExprCore(
         match fn.kind {
           case EMember(hoistRecv, _) -> match memberRecvTy {
             case Some(hoistRecvTy) -> {
-              val resultExpected = match mapGet(tbl.methodCallResultExpected, recordCopySiteKey(e.span)) {
+              val resultExpected = match mapGet(tbl.methodCallResultExpected, e.nodeId) {
                 case Some(rx) -> rx
                 case None -> tyErrorSilent()
               }
@@ -21981,12 +22006,13 @@ func inferExprCore(
                 args,
                 argTypes,
                 fn.span,
+                fn.nodeId,
                 e.nodeId
               )
-              noteUnsolvedCall(sc, tbl, fn, sig, args, argTypes, e.span)
-              noteNestedCallFlow(sc, tbl, sig, args, argTypes, e.span)
+              noteUnsolvedCall(sc, tbl, fn, sig, args, argTypes, e.nodeId)
+              noteNestedCallFlow(sc, tbl, sig, args, argTypes, e.nodeId)
             }
-            case EMember(_, _) -> noteUnsolvedQualifiedCall(sc, tbl, fn, sig, args, argTypes, e.span)
+            case EMember(_, _) -> noteUnsolvedQualifiedCall(sc, tbl, fn, sig, args, argTypes, e.nodeId)
             case _ -> ()
           }
           if sig.originPackage.length > 0 and sig.originPackage != symTableScopePkg(tbl) {
@@ -22066,9 +22092,9 @@ func inferExprCore(
           case Some(caseSym) -> {
             noteBareCalleeSym(tbl, fn, caseSym)
             recordCtorCalleeNode(tbl, e.nodeId, caseSym)
-            val caseTy = inferUnionCaseConstruction(tbl, diag, caseSym, args, argTypes, e.span, true)
+            val caseTy = inferUnionCaseConstruction(tbl, diag, caseSym, args, argTypes, e.span, e.nodeId, true)
             recordCtorSigNode(tbl, e.nodeId, caseSym, caseTy, sc.genericNames)
-            noteUnsolvedCaseCtor(sc, tbl, fn, caseSym, args, argTypes, caseTy, e.span)
+            noteUnsolvedCaseCtor(sc, tbl, fn, caseSym, args, argTypes, caseTy, e.nodeId)
             noteCtorArgFlows(sc, tbl, fn, args, caseTy)
             recordCtorArgOperandTypes(sc, tbl, fn, args, argTypes, caseTy)
             recordCtorArgOrderOperandTypes(sc, tbl, fn, args, argTypes, caseSym, caseTy)
@@ -22097,7 +22123,7 @@ func inferExprCore(
             // callees). Runs only after `unionCaseSymbolOf` and
             // `constructorSymbolOf` both missed, so a valid case/record ctor is
             // never intercepted.
-            case None -> match distinctCtorType(sc, tbl, diag, fn, args, argTypes, e.span) {
+            case None -> match distinctCtorType(sc, tbl, diag, fn, args, argTypes, e.span, e.nodeId) {
               case Some(dctorTy) -> dctorTy
               case None -> match unionOrEnumTypeSymbolOf(tbl, fn) {
                 case Some(uSym) -> {
@@ -22120,7 +22146,7 @@ func inferExprCore(
                     recordAsyncCallSite(tbl, e.span, mp.sig.isAsync and not mp.sig.isGenerator)
                     recordEffectCallSite(tbl, e.span, mp.sig, fn)
                     match memberRecvTy {
-                      case Some(mrt) -> noteUnsolvedMethodCall(sc, tbl, fn, mp, mrt, args, argTypes, e.span)
+                      case Some(mrt) -> noteUnsolvedMethodCall(sc, tbl, fn, mp, mrt, args, argTypes, e.nodeId)
                       case None -> ()
                     }
                     match mp.fullSig {
@@ -22442,7 +22468,7 @@ func inferExprCore(
       match qualifiedUnionCaseSymbol(sc, tbl, recv, name) {
         case Some(csym) -> {
           recordRefNode(tbl, e.nodeId, csym)
-          return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), e.span, false)
+          return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), e.span, e.nodeId, false)
         }
         case None -> ()
       }
@@ -23388,7 +23414,7 @@ func argIsListHoldingTuple(e: in Expr): Bool {
 
 // The type expected of the result of the call `e`, `TyError` for none.
 func callResultExpected(tbl: in SymbolTable, e: in Expr): Type {
-  match mapGet(tbl.methodCallResultExpected, recordCopySiteKey(e.span)) {
+  match mapGet(tbl.methodCallResultExpected, e.nodeId) {
     case Some(rx) -> rx
     case None -> tyErrorSilent()
   }
@@ -23846,11 +23872,11 @@ func inferCaseCtorExpected(
   val caseTy = adoptUnionCaseExpected(
     tbl,
     true,
-    inferUnionCaseConstruction(tbl, diag, caseSym, cargs, cargTypes, span, true),
+    inferUnionCaseConstruction(tbl, diag, caseSym, cargs, cargTypes, span, callNode, true),
     expected
   )
   recordCtorSigNode(tbl, callNode, caseSym, caseTy, sc.genericNames)
-  noteUnsolvedCaseCtor(sc, tbl, fn, caseSym, cargs, cargTypes, caseTy, span)
+  noteUnsolvedCaseCtor(sc, tbl, fn, caseSym, cargs, cargTypes, caseTy, callNode)
   recordCtorArgOperandTypes(sc, tbl, fn, cargs, cargTypes, caseTy)
   caseTy
 }
@@ -23961,10 +23987,10 @@ func inferMethodCallExpected(
   e: in Expr,
   expected: in Type,
 ): Type {
-  if typeIsHole(expected) or isNoSourceSpan(e.span) {
+  if typeIsHole(expected) or e.nodeId == 0 or isNoSourceSpan(e.span) {
     return inferExpr(sc, tbl, sigs, diag, e)
   }
-  val key = recordCopySiteKey(e.span)
+  val key = e.nodeId
   val prior = mapGet(tbl.methodCallResultExpected, key)
   if tbl.methodCallResultExpected.containsKey(key) {
     tbl.methodCallResultExpected.remove(key)
@@ -24319,7 +24345,7 @@ func inferExprExpectedCore(
         adoptUnionCaseExpected(
           tbl,
           true,
-          inferUnionCaseConstruction(tbl, diag, caseSym, newList(), newList(), e.span, false),
+          inferUnionCaseConstruction(tbl, diag, caseSym, newList(), newList(), e.span, e.nodeId, false),
           expected
         )
       }
