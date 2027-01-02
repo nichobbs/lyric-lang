@@ -1167,6 +1167,41 @@ pub func isStaticFieldExternIn(
   false
 }
 
+/// Whether the type `typeFqn` of the assembly at `asmPath` has a static constructor.  False when the file cannot be read or does
+/// not define the type.
+pub func hasStaticCtor(asmPath: in String, typeFqn: in String): Bool {
+  match File.readBytes(asmPath) {
+    case Err(_) -> false
+    case Ok(raw) -> match readPe(raw) {
+      case Err(_) -> false
+      case Ok(img) -> match readMetadataRoot(img) {
+        case Err(_) -> false
+        case Ok(root) -> match readTablesHeader(img, root) {
+          case Err(_) -> false
+          case Ok(th) -> match computeLayout(img, root, th) {
+            case Err(_) -> false
+            case Ok(layout) -> {
+              val typeRow = findTypeDefByFqn(img, layout, th, typeFqn)
+              if typeRow < 0 {
+                return false
+              }
+              val mr = methodRange(img, layout, th, typeRow)
+              var row = mr.start
+              while row <= mr.endRow {
+                if readMethodDef(img, layout, row).name == ".cctor" {
+                  return true
+                }
+                row = row + 1
+              }
+              false
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 // Read-from-disk wrapper over `isStaticFieldExternIn`.
 pub func isStaticFieldExtern(asmPath: in String, typeFqn: in String, fieldName: in String): Bool {
   match File.readBytes(asmPath) {

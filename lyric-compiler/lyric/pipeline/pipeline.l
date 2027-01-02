@@ -6682,3 +6682,78 @@ pub func pipeBundledPackageTir(
   }
   Some(value = pb)
 }
+
+// ── Eager module values (D1726) ─────────────────────────────────────────────
+// Module values are initialised before `main`: packages in dependency order, then in declaration order within a package.
+// dotnet and the JVM get that order from each package's static initialiser, which first runs the initialisers of the
+// packages it imports; the native target calls one initialiser per package in the same order.
+/// Whether `file` declares a module value.
+pub func pipeHasModuleVal(file: in SourceFile): Bool {
+  for it in file.items {
+    match it.kind {
+      case IVal(_) -> return true
+      case _ -> ()
+    }
+  }
+  false
+}
+
+/// Whether package `name` must be initialised before a package that imports it: a package of this build with a module
+/// value, or one that imports such a package, or a dependency built elsewhere that `external` says has initialisers to
+/// run.  `known` memoises the answers of one build.
+pub func pipeNeedsInit(
+  name: in String,
+  own: in Map[String, SourceFile],
+  external: in (String) -> Bool,
+  known: in Map[String, Bool],
+): Bool {
+  match mapGet(known, name) {
+    case Some(k) -> return k
+    case None -> ()
+  }
+  // Set before recursing, so an import cycle (which the checker reports) cannot recurse for ever.
+  known.add(name, false)
+  var needs = false
+  match mapGet(own, name) {
+    case Some(file) -> {
+      // Both run, so every imported package's answer is memoised.
+      val imported = pipeInitImports(file, own, external, known)
+      needs = pipeHasModuleVal(file) or imported.count > 0
+    }
+    case None -> {
+      needs = external(name)
+    }
+  }
+  known[name] = needs
+  needs
+}
+
+/// The packages `file` imports that must be initialised before it, each once, in the order the imports are written.
+pub func pipeInitImports(
+  file: in SourceFile,
+  own: in Map[String, SourceFile],
+  external: in (String) -> Bool,
+  known: in Map[String, Bool],
+): List[String] {
+  val selfName = pipeDottedName(file.packageDecl.path)
+  val names: List[String] = newList()
+  val seen: Map[String, Bool] = newMap()
+  for im in file.imports {
+    val name = pipeDottedName(im.path)
+    if not im.isExtern and name != selfName and not seen.containsKey(name) {
+      seen.add(name, true)
+      if pipeNeedsInit(name, own, external, known) {
+        names.add(name)
+      }
+    }
+  }
+  names
+}
+
+func pipeDottedName(path: in ModulePath): String {
+  var names = ""
+  for seg in path.segments {
+    names = if names.length == 0 { seg } else { names + "." + seg }
+  }
+  names
+}

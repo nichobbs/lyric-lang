@@ -1148,6 +1148,11 @@ pub union MInsn {
   // 1-based MemberRef row of the open-generic method
   // (`buildUnsafeAsByrefOpenSig`).
   case MCallUnsafeAsByref(asMrRow: Int, fromTy: MsilType, toTy: MsilType)
+  // `ldtoken <pkg>.Program; call RuntimeHelpers.RunClassConstructor`: runs the static constructor of another package's host
+  // class, so its module values are initialised before this one's (D1726).  `typeRefRow` is the TypeRef row of a restored
+  // package's class, or 0 for a package of this assembly, whose TypeDef row is found by name.  `runMrRow` is the 1-based
+  // MemberRef row of `RunClassConstructor`.
+  case MForceStaticInit(runMrRow: Int, hostPkg: String, typeRefRow: Int)
 }
 
 // ── MField / MFunc / MRecord ──────────────────────────────────────────────────
@@ -1633,6 +1638,8 @@ pub record LoweringCtx {
   // `extern func` the codegen lowered to a `PinvokeImpl` method, mapped to
   // `<library>\t<symbol>`, and each library's ModuleRef row once added.
   pinvokeTargets: Map[String, String]
+  /// Instructions a package's host class runs at the start of its static constructor (D1726), keyed by package name.
+  cctorPrologues: Map[String, List[MInsn]]
   moduleRefRows: Map[String, Int]
   // C callback trampolines (D229): `<hostClass>::<name>/<arity>` of each
   // method marked `UnmanagedCallersOnly`, mapped to the attribute
@@ -1793,6 +1800,7 @@ pub func newLoweringCtxWithVersions(
     stdCoreResultRow = newList(),
     resolvedAssemblyVersions = resolvedAssemblyVersions,
     pinvokeTargets = newMap(),
+    cctorPrologues = newMap(),
     moduleRefRows = newMap(),
     unmanagedCallersOnly = newMap()
   )
@@ -3226,6 +3234,19 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
 
     case MInitobj(typeToken) -> emitInitobj(mb, typeToken)
 
+    case MForceStaticInit(runMrRow, hostPkg, typeRefRow) -> {
+      val typeToken = if typeRefRow > 0 {
+        0x01000000 + typeRefRow
+      } else {
+        val tdRow = findTypeDefRowByName(ctx, joinTypeFqn(hostPkg, "Program"))
+        if tdRow <= 0 {
+          panic("Msil.Lowering: MForceStaticInit found no host class for package '" + hostPkg + "'")
+        }
+        0x02000000 + tdRow
+      }
+      emitLdtoken(mb, typeToken)
+      emitCall(mb, 0x0A000000 + runMrRow)
+    }
     case MCallUnsafeAsByref(asMrRow, fromTy, toTy) -> {
       val w = bufNew()
       bufU1(w, 0x0A)  // GENERICINST (method instantiation)
@@ -5203,6 +5224,13 @@ pub func resolveSigTypeDefRow(ctx: in LoweringCtx, fqn: in String): Int {
 pub func discoverTypeDefRowsInto(dst: in LoweringCtx, pkgs: in List[MPackage], hasResultOk: Bool): Unit {
   val dctx = newLoweringCtx("__lyric_typedef_discovery__", 0, 0)
   dctx.discovering.add(true)
+  // A host class with a static constructor prologue has a `.cctor` row, so the discovery pass must see it too.
+  for hostPkg in mapKeys(dst.cctorPrologues) {
+    match mapGet(dst.cctorPrologues, hostPkg) {
+      case Some(prologue) -> dctx.cctorPrologues.add(hostPkg, prologue)
+      case None -> ()
+    }
+  }
   // Mirror the real context's stdCoreResultOk2Row so a range subtype's tryFrom
   // row budget agrees between discover and real passes: if the caller's context has Result_Ok seeded,
   // so should the discover context.
@@ -6019,6 +6047,16 @@ pub func lowerMFuncsToHostClass(
   // Emit static fields (IConst → literal; IVal → init-only).
   val cctorInsns: List[MInsn] = newList()
   val hasCctor: List[Bool] = newList()  // singleton used as mutable bool flag
+  // The packages this one imports are initialised first (D1726).
+  match mapGet(ctx.cctorPrologues, hostClass) {
+    case Some(prologue) -> {
+      for insn in prologue {
+        cctorInsns.add(insn)
+        hasCctor.add(true)
+      }
+    }
+    case None -> ()
+  }
   var sfi = 0
   while sfi < staticFields.count {
     val sf = staticFields[sfi]
@@ -6163,7 +6201,9 @@ pub func lowerMFuncsToHostClass(
   addTypeDef(
     t,
     TypeDefRow(
-      flags = TDF_PUBLIC + TDF_SEALED + TDF_BEFORE_FIELD_INIT,
+      // A class with a static constructor runs it before the first use of the class, `main` included, so module values are
+      // initialised whether or not anything reads them (D1726).  `beforefieldinit` would defer it to the first field access.
+      flags = if hasCctor.count > 0 { TDF_PUBLIC + TDF_SEALED } else { TDF_PUBLIC + TDF_SEALED + TDF_BEFORE_FIELD_INIT },
       typeName = sName,
       typeNamespace = sNs,
       extends = objectTypeToken(ctx),

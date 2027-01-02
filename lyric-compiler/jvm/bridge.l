@@ -517,6 +517,46 @@ func runMiddleEnd(
   }
 }
 
+/// The packages of the restored libraries whose JAR has a host class (`a/b.class` for package `a.b`), which a static
+/// initialiser can name to run theirs (D1726).  A library's host class exists when it has functions or module values.
+func restoredHostClassPackagesJvm(restoredArtifacts: in List[LoadedArtifact]): Map[String, Bool] {
+  val limits = Zip.ZipLimits(
+    maxEntries = 65535,
+    maxEntrySize = 536870912i64,
+    maxTotalSize = 4294967296i64,
+    maxRatio = 1000i64
+  )
+  val classes: Map[String, Bool] = newMap()
+  val jarEntries: Map[String, Map[String, Bool]] = newMap()
+  for ra in restoredArtifacts {
+    if not Str.endsWith(ra.dllPath, ".jar") {
+      continue
+    }
+    if not jarEntries.containsKey(ra.dllPath) {
+      val names: Map[String, Bool] = newMap()
+      match File.readBytes(ra.dllPath) {
+        case Ok(jar) -> match Zip.readZipDirectory(jar, limits) {
+          case Ok(entries) -> {
+            for e in entries {
+              names[e.name] = true
+            }
+          }
+          case Err(_) -> ()
+        }
+        case Err(_) -> ()
+      }
+      jarEntries[ra.dllPath] = names
+    }
+    match mapGet(jarEntries, ra.dllPath) {
+      case Some(names) -> if names.containsKey(Str.replace(ra.packageName, ".", "/") + ".class") {
+        classes[ra.packageName] = true
+      }
+      case None -> ()
+    }
+  }
+  classes
+}
+
 /// Make the package interfaces the restored JARs embed (`META-INF/lyric/<Pkg>.lyri`, docs/70 §9.6)
 /// readable to the packages checked against them: a call that leaves out an argument a restored
 /// package declares takes the default its interface carries (D482).  A JAR that cannot be read, or
@@ -1249,11 +1289,12 @@ func codegenPackageInto(
   // #6596: see `Jvm.Codegen.lowerRecord`'s matching parameter doc comment.
   unsafeFieldLockNames: in Map[String, Bool],
   tir: in List[TirLower.TirUnitInput] = newList(),
+  initClasses: in List[String] = newList(),
 ): Unit {
   // `file` here already has its `alias X = ...` references resolved — see
   // `runMiddleEnd`'s #6404 comment; every caller of `codegenPackageInto`
   // passes `runMiddleEnd`'s result straight through.
-  val pkg = codegenPackageWithSigs(file, caseReg, autoFfi, headers, unsafeFieldLockNames, tir)
+  val pkg = codegenPackageWithSigs(file, caseReg, autoFfi, headers, unsafeFieldLockNames, tir, initClasses)
   val pool = poolNew()
   val classFiles = lowerPackage(pkg, pool)
   // The shared `Lyric/Lyric$Lambda` functional interface (#5388/#5251,
@@ -2678,6 +2719,16 @@ pub func compileProjectToJarBundledWithRestored(
   // Transitive import closure: the stdlib packages whose bytecode must be
   // bundled because the user (directly or indirectly) imports them.
   val toBundle = jvmBundleClosure(fe, projArtifacts)
+  // Module values are initialised before `main`, packages in dependency order (D1726): each package's static initialiser
+  // first runs those of the packages it imports.
+  val initOwn: Map[String, SourceFile] = newMap()
+  initOwn[dottedPath(userFile.packageDecl.path)] = userFile
+  for f in toBundle {
+    initOwn[dottedPath(f.packageDecl.path)] = f
+  }
+  val restoredClasses = restoredHostClassPackagesJvm(projArtifacts)
+  val initExternal = { name: String -> restoredClasses.containsKey(name) }
+  val initKnown: Map[String, Bool] = newMap()
 
   val autoFfi = buildAutoFfiCtx()
   val hostIterIx = newJvmHostIterIndex(autoFfi)
@@ -3029,6 +3080,10 @@ pub func compileProjectToJarBundledWithRestored(
     if projectOwners.containsKey(pkgJvmOwner(f.packageDecl.path)) {
       roots.add(dottedPath(f.packageDecl.path), true)
     }
+    // A package whose module values run before `main` is called, so it is reached.
+    if pipeNeedsInit(dottedPath(f.packageDecl.path), initOwn, initExternal, initKnown) {
+      roots[dottedPath(f.packageDecl.path)] = true
+    }
   }
   val referencedPkgs: Map[String, Bool] = if userTirInterner.count > 0 {
     reachedPackagesJvm(userTirInterner[0], tirBuilds, roots)
@@ -3122,7 +3177,8 @@ pub func compileProjectToJarBundledWithRestored(
     headers,
     userFileName,
     unsafeFieldLockNames,
-    tirUnitOf(tirUnits, userTirName)
+    tirUnitOf(tirUnits, userTirName),
+    pipeInitImports(uf, initOwn, initExternal, initKnown)
   )
   if TirLower.tirCensusRequested() {
     TirLower.reportCensus(userFileName, TirLower.tirCensusLines(userTirCensus))
@@ -3136,7 +3192,8 @@ pub func compileProjectToJarBundledWithRestored(
     val f = toBundle[m.index]
     val ff = m.file
     val pkgName = dottedPath(f.packageDecl.path)
-    val reachable = referencedPkgs.containsKey(pkgName) or projectOwners.containsKey(pkgJvmOwner(f.packageDecl.path))
+    val reachable = roots.containsKey(pkgName) or referencedPkgs.containsKey(pkgName) or
+      projectOwners.containsKey(pkgJvmOwner(f.packageDecl.path))
     // A codegen panic for a REACHABLE package is always fatal (see the catch
     // below) and aborts the whole build, so no rollback is ever needed for
     // it - only take the snapshot for an unreached package, where a panic
@@ -3158,7 +3215,8 @@ pub func compileProjectToJarBundledWithRestored(
         headers,
         bundledFileName,
         unsafeFieldLockNames,
-        tirUnitOf(tirUnits, m.tirName)
+        tirUnitOf(tirUnits, m.tirName),
+        pipeInitImports(f, initOwn, initExternal, initKnown)
       )
       if TirLower.tirCensusRequested() and m.tirName != "" {
         TirLower.reportCensus(userFileName, TirLower.tirBundledCensusLines(pkgName, m.census))

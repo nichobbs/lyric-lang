@@ -108,6 +108,8 @@ deferred to Phase 3 by design.
   `docs/progress/2026-09-30-signed-literal-suffix-range.md`).
 - M1.2 type checker — shipped.
 - M1.3 MSIL emitter — shipped.
+- Module values are initialised before `main` on all three targets, packages in dependency order (D1726, #10701;
+  `docs/progress/2027-01-02-eager-module-values.md`).
 - M1.4 contracts / async / FFI / generics — shipped.  Real async state
   machines (C2 chain), reflection-driven FFI (C4), and reified generics
   all landed; async gaps Gap-1 through Gap-4 closed (D-progress-260);

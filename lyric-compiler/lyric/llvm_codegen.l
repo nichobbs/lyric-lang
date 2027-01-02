@@ -9766,7 +9766,12 @@ func lowerWireFn(ctx: in Ctx, maps: in TirUnitMaps, label: in String, d: in Tir.
 /// `func main` becomes the process entry point); the remaining units
 /// carry the reachable slices of bundled stdlib packages.
 pub func codegenNativeBundle(
-  units: in List[CodegenUnit], triple: in String, separate: in Option[NativeSeparate] = None
+  units: in List[CodegenUnit],
+  triple: in String,
+  separate: in Option[NativeSeparate] = None,
+  // The packages whose module values are initialised before `main`, dependencies first (D1726); empty when the
+  // bundle is one package with no imports.
+  initOrder: in List[String] = newList(),
 ): NPackage {
   if units.count == 0 {
     panic("Lyric.LlvmCodegen: empty compilation bundle")
@@ -10193,52 +10198,54 @@ pub func codegenNativeBundle(
     ui = ui + 1
   }
   finishGenericVtables(ctx, units, mapsByPkg)
-  // The globals' ensure functions are referenced by every read, so they are
-  // emitted for a library (no `main`) too.
-  var initGlobalsIr = ""
-  match separate {
-    case None -> if ctx.mvInits.count > 0 {
-      initGlobalsIr = "lyric_init_module_globals"
-      for gf in synthModuleGlobalFns(initGlobalsIr, ctx.mvInits, ctx.mvInitTys) {
-        fns.add(gf)
-      }
-    }
-    case Some(sep) -> {
-      // A consumer may read a `val` the library itself never does, so every one is registered, and each package
-      // gets its own initialiser that `main` calls in dependency order.
-      for u in units {
-        for fn in u.fns {
-          if Str.startsWith(fn.name, mvInitFnName("")) {
-            match mapGet(sigs, u.pkgName + "." + fn.name + "/0") {
-              case Some(sig) -> {
-                val maps = match mapGet(mapsByPkg, u.pkgName) {
-                  case Some(m) -> m
-                  case None -> panic("error[N0036]: internal: no unit maps for package '" + u.pkgName + "'")
-                }
-                val header = declaredSignature(ctx, u, maps, fn, sig.irName)
-                val _ = registerModuleGlobal(ctx, sig, header.retTy)
+  // Every module value is registered, read or not: its initialiser runs before `main` (D1726), and a consumer of a
+  // separately built library may read a `val` the library never does.  `declared` holds each package's initialisers in
+  // declaration order, which is the order they run in.
+  val declaredInits: List[String] = newList()
+  for u in units {
+    // The order of the `val`s, not of the hoisted functions, which were added in more than one pass.
+    for v in u.moduleVals {
+      val fnName = mvInitFnName(v.name)
+      match mapGet(sigs, u.pkgName + "." + fnName + "/0") {
+        case Some(sig) -> {
+          for fn in u.fns {
+            if fn.name == fnName {
+              val maps = match mapGet(mapsByPkg, u.pkgName) {
+                case Some(m) -> m
+                case None -> panic("error[N0036]: internal: no unit maps for package '" + u.pkgName + "'")
               }
-              case None -> ()
+              val header = declaredSignature(ctx, u, maps, fn, sig.irName)
+              val _ = registerModuleGlobal(ctx, sig, header.retTy)
+              declaredInits.add(sig.irName)
             }
           }
         }
-      }
-      val perPkg = synthPackageInits(
-        sep.initOrder,
-        sigs,
-        ctx.mvInits,
-        ctx.mvInitTys,
-        sep.prebuiltInits,
-        fns,
-        externDecls,
-        owners,
-        exported
-      )
-      if perPkg.length > 0 {
-        initGlobalsIr = perPkg
+        case None -> ()
       }
     }
   }
+  val order: List[String] = newList()
+  for name in initOrder {
+    order.add(name)
+  }
+  if initOrder.count == 0 {
+    order.add(mainPkg)
+  }
+  // The globals' ensure functions are referenced by every read, so they are emitted for a library (no `main`) too.
+  val noPrebuilt: Map[String, Bool] = newMap()
+  val prebuiltInits = match separate { case Some(sep) -> sep.prebuiltInits; case None -> noPrebuilt }
+  val initGlobalsIr = synthPackageInits(
+    order,
+    sigs,
+    declaredInits,
+    ctx.mvInits,
+    ctx.mvInitTys,
+    prebuiltInits,
+    fns,
+    externDecls,
+    owners,
+    exported
+  )
   if mainIr.length > 0 {
     fns.add(synthCMain(mainPkg, mainRet, mainIr, mainIsAsync, entryNameForTriple(triple), initGlobalsIr))
   }
@@ -10292,9 +10299,8 @@ pub func codegenNativeBundle(
 }
 
 /// The settings of a separately compiled build (docs/76 N-P0): stable symbol names and one initialiser per
-/// package, called in `initOrder` (dependencies first).
+/// package.
 pub record NativeSeparate {
-  initOrder: List[String]
   /// The prebuilt packages of the build, each mapped to whether its archive has a `<Pkg>.__lyric_init` of its own.
   prebuiltInits: Map[String, Bool] = newMap()
   /// A function TIR lowering refuses becomes a panicking stub recorded in `unlowerable` (symbol to reason) instead
@@ -10303,11 +10309,14 @@ pub record NativeSeparate {
   unlowerable: Map[String, String] = newMap()
 }
 
-/// `<Pkg>.__lyric_init` for each package that has module globals, and the start-up function that calls them in
-/// `order`; returns that function's name, or "" when there are no globals.
+/// `<Pkg>.__lyric_init` for each package that has module globals, and the start-up function that calls those of the
+/// packages in `order`, in that order (D1726); returns the function's name, or "" when there is nothing to call.
+/// `declared` names the initialisers in declaration order.  A package with globals that `order` does not hold (no
+/// import reaches it from the program's entry package) gets its accessors, and its values are initialised when read.
 func synthPackageInits(
   order: in List[String],
   sigs: in Map[String, NFuncSig],
+  declared: in List[String],
   inits: in List[String],
   tys: in List[NType],
   prebuilt: in Map[String, Bool],
@@ -10325,19 +10334,51 @@ func synthPackageInits(
       case None -> ()
     }
   }
+  val tyOf: Map[String, NType] = newMap()
+  var t = 0
+  while t < inits.count {
+    tyOf[inits[t]] = tys[t]
+    t = t + 1
+  }
+  // Each package's globals, its declared initialisers first, in declaration order.
+  val sorted: List[String] = newList()
+  val taken: Map[String, Bool] = newMap()
+  for group in [declared, inits] {
+    for init in group {
+      if tyOf.containsKey(init) and not taken.containsKey(init) {
+        taken.add(init, true)
+        sorted.add(init)
+      }
+    }
+  }
+  val inOrder: Map[String, Bool] = newMap()
+  for pkg in order {
+    inOrder[pkg] = true
+  }
+  val packages: List[String] = newList()
+  for pkg in order {
+    packages.add(pkg)
+  }
+  for init in sorted {
+    match mapGet(pkgOf, init) {
+      case Some(pkg) -> if not packages.contains(pkg) { packages.add(pkg) }
+      case None -> ()
+    }
+  }
   val calls: List[NInsn] = newList()
   calls.add(NLabel(name = "entry"))
   val noArgs: List[NArg] = newList()
-  for pkg in order {
+  for pkg in packages {
     val mine: List[String] = newList()
     val mineTys: List[NType] = newList()
-    var i = 0
-    while i < inits.count {
-      if mapGet(pkgOf, inits[i]) == Some(value = pkg) {
-        mine.add(inits[i])
-        mineTys.add(tys[i])
+    for init in sorted {
+      if mapGet(pkgOf, init) == Some(value = pkg) {
+        mine.add(init)
+        match mapGet(tyOf, init) {
+          case Some(ty) -> mineTys.add(ty)
+          case None -> panic("error[N0036]: internal: no type for the value initialiser '" + init + "'")
+        }
       }
-      i = i + 1
     }
     val initName = pkg + ".__lyric_init"
     val archived = prebuilt.containsKey(pkg)
@@ -10355,11 +10396,11 @@ func synthPackageInits(
           exported[g] = true
         }
       }
-      if not archived {
+      if not archived and inOrder.containsKey(pkg) {
         calls.add(NCallVoid(fn = NGlobal(name = initName), args = noArgs))
       }
     }
-    if mapGet(prebuilt, pkg) == Some(value = true) {
+    if mapGet(prebuilt, pkg) == Some(value = true) and inOrder.containsKey(pkg) {
       val noParams: List[NParam] = newList()
       val noAttrs: List[String] = newList()
       val noBody: List[NInsn] = newList()

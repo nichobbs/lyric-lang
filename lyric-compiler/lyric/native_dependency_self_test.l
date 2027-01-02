@@ -372,17 +372,27 @@ test "a dependency impl is lowered only when its record is constructed by reacha
   assertEqual(r.stdout, "36", "the impl of the constructed record dispatches")
 }
 
-test "a dependency module val's initializer runs only when the val is read" {
+test "a dependency module val's initializer runs before main, whether or not the val is read (D1726)" {
   val root = freshTempDir("prune-modval")
   defer {
     cleanup(root)
   }
-  val dep = "package Fixture.PDep\n\n" + missingExtern +
-    "\npub protected type Gate {\n  var on: Int = 0\n\n  entry open(): Unit {\n    on = missingNative(1)\n  }\n}\n" +
-    "\nval gate: Gate = Gate()\n\npub func openGate(): Unit {\n  gate.open()\n}\n\npub func plain(): Int {\n  7\n}\n"
+  val dep = "package Fixture.PDep\n\nimport Std.Console as Console\n\nfunc note(): Int {\n  Console.println(\"dep\")\n  1\n}\n" +
+    "\nval unread: Int = note()\n\npub func plain(): Int {\n  7\n}\n"
   val r = buildAndRunDep(root, dep, appSource("  Console.println(plain().toString())\n"))
-  assertEqualInt(r.exitCode, 0, "the val nothing reads pulls in nothing")
-  assertEqual(r.stdout, "7", "the plain function runs")
+  assertEqualInt(r.exitCode, 0, "the build runs")
+  assertEqual(r.stdout, "dep\n7", "the unread value's initialiser runs before main")
+}
+
+test "a dependency module val nothing reads still links its initializer's library (D1726)" {
+  val root = freshTempDir("prune-modval-unread")
+  defer {
+    cleanup(root)
+  }
+  val dep = "package Fixture.PDep\n\n" + missingExtern +
+    "\nval ready: Int = missingNative(1)\n\npub func plain(): Int {\n  7\n}\n"
+  val r = buildAndRunDep(root, dep, appSource("  Console.println(plain().toString())\n"))
+  assertTrue(r.exitCode != 0, "the build fails: the initialiser runs, so its library is linked")
 }
 
 test "a dependency module val that reachable code reads links its library" {
