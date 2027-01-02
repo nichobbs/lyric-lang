@@ -16622,11 +16622,11 @@ test "typeIdentical tells two same-named types apart (#10656)" {
   assertFalse(typeIdentical(unknown, a), "an unchecked type is no wildcard")
 }
 
-// A `Self` inside a slice, tuple or nullable is settled by the declaration, so a default leaving a type open under one
+// A `Self` inside a slice, tuple or nullable is settled by the declaration, so a parameter default leaving a type open under one
 // (an `Absent` for a `Maybe[Self]` element) is recorded at the declared type.
 test "a default under a composite naming Self is recorded at the declared type" {
   val cr = parseCheck(
-    "package P\nunion Maybe[T] {\n  case Absent\n  case Present(value: T)\n}\nrecord Tree {\n  pair: (Maybe[Self], Int) = (Absent, 0)\n}\n"
+    "package P\nunion Maybe[T] {\n  case Absent\n  case Present(value: T)\n}\nrecord Tree {\n  n: Int\n\n  func f(self: in Tree, pair: (Maybe[Self], Int) = (Absent, 0)): Int {\n    self.n\n  }\n}\n"
   )
   assertEqualInt(errorCount(cr), 0, diagCodesOf(cr))
   var checked = 0
@@ -16635,15 +16635,19 @@ test "a default under a composite naming Self is recorded at the declared type" 
       case IRecord(r) -> {
         for m in r.members {
           match m {
-            case RMField(f) -> match f.dflt {
-              case Some(e) -> match mapGet(cr.symbols.exprTypes, e.nodeId) {
-                case Some(t) -> {
-                  assertFalse(renderType(t).contains("error"), renderType(t))
-                  checked = checked + 1
+            case RMFunc(fn) -> {
+              for p in fn.params {
+                match p.dflt {
+                  case Some(e) -> match mapGet(cr.symbols.exprTypes, e.nodeId) {
+                    case Some(t) -> {
+                      assertFalse(renderType(t).contains("error"), renderType(t))
+                      checked = checked + 1
+                    }
+                    case None -> assertTrue(false, "the default has no recorded type")
+                  }
+                  case None -> ()
                 }
-                case None -> assertTrue(false, "the default has no recorded type")
               }
-              case None -> ()
             }
             case _ -> ()
           }
