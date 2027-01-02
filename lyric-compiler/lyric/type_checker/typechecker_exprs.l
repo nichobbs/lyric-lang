@@ -13402,6 +13402,9 @@ func inferUnionCaseConstruction(
         val orderedArgTypes = argTypesInFieldOrder(args, argTypes, unionCaseSlotNames(uc))
         val targs = inferGenericArgs(gnames, ftypes, orderedArgTypes)
         recordCaseFieldWidenings(tbl, uc, ftypes, gnames, ownersOfKey(gnames, decl.name), targs, args, argTypes)
+        if checkMissingFields {
+          checkUnionCaseArgs(tbl, diag, caseSym.name, uc, ftypes, gnames, ownersOfKey(gnames, decl.name), targs, args, argTypes)
+        }
         val caseTy = TyUser(id = parentId, name = decl.name, args = targs)
         val _ = noteValueUnionCtor(tbl, caseTy, span, false)
         noteNestedCtorFlow(tbl, uc, decl.name, parentId, gnames, ftypes, targs, args, span, callNode)
@@ -13410,6 +13413,66 @@ func inferUnionCaseConstruction(
       case None -> tyErrorSilent()
     }
     case _ -> tyErrorSilent()
+  }
+}
+
+// Each argument of a union-case construction against the field it fills, instantiated at the inferred type
+// arguments, as a record constructor's are (T0104, #10713).  A named argument of no field is T0101 already.
+func checkUnionCaseArgs(
+  tbl: in SymbolTable,
+  diag: in List[Diagnostic],
+  caseName: in String,
+  uc: in UnionCase,
+  ftypes: in List[Type],
+  gnames: in List[String],
+  gowners: in List[String],
+  targs: in List[Type],
+  args: in List[CallArg],
+  argTypes: in List[Type],
+): Unit {
+  val names = unionCaseSlotNames(uc)
+  val srcIdx = argIndicesInParamOrder(args, names)
+  var k = 0
+  while k < srcIdx.count and k < ftypes.count {
+    val ai = srcIdx[k]
+    if ai >= 0 and ai < argTypes.count {
+      val argExpr = callArgExpr(args[ai])
+      val argTy = argTypes[ai]
+      val fieldTy = substituteTyParamsOwned(ftypes[k], gnames, gowners, targs)
+      if not argFlowSatisfies(tbl, fieldTy, argTy, argExpr) and not literalArgSatisfiesParam(tbl, fieldTy, argTy, argExpr) {
+        val what = match args[ai] {
+          case CANamed(nm, _, _) -> "argument for field '" + nm + "'"
+          case CAPositional(_) -> "positional argument " + toString(ai + 1)
+        }
+        diag.add(
+          errorDiagnostic(
+            "T0104",
+            what + " " + hasTypeOrEmptyLiteral(argTy, argExpr) + " but field expects " + renderType(fieldTy) +
+              typeMismatchHint(tbl, fieldTy, argTy),
+            argExpr.span
+          )
+        )
+      }
+    }
+    k = k + 1
+  }
+  // A positional argument no field takes.
+  var i = 0
+  while i < args.count {
+    match args[i] {
+      case CAPositional(e) -> if not srcIdx.contains(i) {
+        diag.add(
+          errorDiagnostic(
+            "T0104",
+            "'" + caseName + "' has " + toString(names.count) + " field(s) but positional argument " + toString(i + 1) +
+              " was supplied",
+            e.span
+          )
+        )
+      }
+      case CANamed(_, _, _) -> ()
+    }
+    i = i + 1
   }
 }
 
