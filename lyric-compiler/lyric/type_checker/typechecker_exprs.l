@@ -8521,6 +8521,15 @@ func recordUnsignedWidening(tbl: in SymbolTable, target: in Type, src: in Type, 
 // pass fails, its result type may hold `TyError`, which compares equal to
 // anything, so the caller keeps the first pass's type and lets the ordinary
 // mismatch be reported instead.
+func diagnosticsHaveCode(ds: in List[Diagnostic], code: in String): Bool {
+  for d in ds {
+    if d.code == code {
+      return true
+    }
+  }
+  false
+}
+
 func diagnosticsHaveError(ds: in List[Diagnostic]): Bool {
   for d in ds {
     match d.severity {
@@ -9168,7 +9177,7 @@ func resolveExprPath(
       case Some(csym) -> match csym.kind {
         case DKUnionCase(_, _) -> {
           recordRefNode(tbl, node, csym)
-          return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), span, 0, false)
+          return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), span, 0, false, tyErrorSilent())
         }
         case DKEnumCase(_, _) -> match packageEnumCaseValueType(tbl, pkg, name) {
           case Some(ct) -> {
@@ -9188,7 +9197,7 @@ func resolveExprPath(
     match symTableQualifiedCase(tbl, path.segments) {
       case Some(csym) -> {
         recordRefNode(tbl, node, csym)
-        return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), span, 0, false)
+        return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), span, 0, false, tyErrorSilent())
       }
       case None -> ()
     }
@@ -9339,7 +9348,7 @@ func resolveExprPath(
           // parent union with TyError type-args (uninferable without arguments).
           // The enclosing ECall arm re-infers with actual arg types and wins.
           recordRefNode(tbl, node, sym)
-          return inferUnionCaseConstruction(tbl, diag, sym, newList(), newList(), span, 0, false)
+          return inferUnionCaseConstruction(tbl, diag, sym, newList(), newList(), span, 0, false, tyErrorSilent())
         }
         // A val's or const's declared type, and an untyped val's initializer,
         // are written in the declaring package's scope, not the reading
@@ -13367,6 +13376,7 @@ func inferUnionCaseConstruction(
   span: in Span,
   callNode: in Int,
   checkMissingFields: in Bool,
+  expected: in Type,
 ): Type {
   match caseSym.kind {
     case DKUnionCase(parentId, uc) -> match parentUnionDeclOf(tbl, parentId) {
@@ -13401,6 +13411,10 @@ func inferUnionCaseConstruction(
         // Named arguments bind by field name, in any order (#7844).
         val orderedArgTypes = argTypesInFieldOrder(args, argTypes, unionCaseSlotNames(uc))
         val targs = inferGenericArgs(gnames, ftypes, orderedArgTypes)
+        if checkMissingFields and
+          not solveConflictedCaseArgs(diag, caseSym.name, parentId, gnames, ftypes, orderedArgTypes, targs, expected, span) {
+          return tyErrorFor(diag)
+        }
         recordCaseFieldWidenings(tbl, uc, ftypes, gnames, ownersOfKey(gnames, decl.name), targs, args, argTypes)
         if checkMissingFields {
           checkUnionCaseArgs(tbl, diag, caseSym.name, uc, ftypes, gnames, ownersOfKey(gnames, decl.name), targs, args, argTypes)
@@ -13474,6 +13488,58 @@ func checkUnionCaseArgs(
     }
     i = i + 1
   }
+}
+
+// A type parameter two arguments give different types takes the expected construction's argument, as a record
+// constructor's does (`val u: U[Shape] = U.P(Circle(), Square())`); with none it is T0110 (#10713).  A parameter
+// no argument constrains is left for the expected type (`adoptUnionCaseExpected`).
+func solveConflictedCaseArgs(
+  diag: in List[Diagnostic],
+  caseName: in String,
+  parentId: in SymbolId,
+  gnames: in List[String],
+  ftypes: in List[Type],
+  orderedArgTypes: in List[Type],
+  targs: in List[Type],
+  expected: in Type,
+  span: in Span,
+): Bool {
+  var g = 0
+  while g < gnames.count and g < targs.count {
+    val unsolved = match targs[g] { case TyError(_) -> true; case _ -> false }
+    if unsolved and not anyFieldArgIsLenientForParam(gnames[g], ftypes, orderedArgTypes) {
+      var constraining = 0
+      var i = 0
+      while i < ftypes.count and i < orderedArgTypes.count {
+        if isSome(findGenericInPair(gnames[g], ftypes[i], orderedArgTypes[i])) {
+          constraining = constraining + 1
+        }
+        i = i + 1
+      }
+      if constraining > 1 {
+        match unrefine(expected) {
+          case TyUser(eid, _, eargs) -> if symbolIdEq(eid, parentId) and eargs.count == gnames.count {
+            targs[g] = eargs[g]
+          }
+          case _ -> ()
+        }
+        val stillUnsolved = match targs[g] { case TyError(_) -> true; case _ -> false }
+        if stillUnsolved {
+          diag.add(
+            errorDiagnostic(
+              "T0110",
+              "cannot infer type argument(s) for generic constructor '" + caseName + "': the arguments give '" +
+                gnames[g] + "' different types",
+              span
+            )
+          )
+          return false
+        }
+      }
+    }
+    g = g + 1
+  }
+  true
 }
 
 // A call that is an argument of a union-case construction (D380): its expected
@@ -22130,7 +22196,7 @@ func inferExprCore(
           case Some(caseSym) -> {
             noteBareCalleeSym(tbl, fn, caseSym)
             recordCtorCalleeNode(tbl, e.nodeId, caseSym)
-            val caseTy = inferUnionCaseConstruction(tbl, diag, caseSym, args, argTypes, e.span, e.nodeId, true)
+            val caseTy = inferUnionCaseConstruction(tbl, diag, caseSym, args, argTypes, e.span, e.nodeId, true, tyErrorSilent())
             recordCtorSigNode(tbl, e.nodeId, caseSym, caseTy, sc.genericNames)
             noteUnsolvedCaseCtor(sc, tbl, fn, caseSym, args, argTypes, caseTy, e.nodeId)
             noteCtorArgFlows(sc, tbl, fn, args, caseTy)
@@ -22500,7 +22566,7 @@ func inferExprCore(
       match qualifiedUnionCaseSymbol(sc, tbl, recv, name) {
         case Some(csym) -> {
           recordRefNode(tbl, e.nodeId, csym)
-          return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), e.span, e.nodeId, false)
+          return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), e.span, e.nodeId, false, tyErrorSilent())
         }
         case None -> ()
       }
@@ -23904,7 +23970,7 @@ func inferCaseCtorExpected(
   val caseTy = adoptUnionCaseExpected(
     tbl,
     true,
-    inferUnionCaseConstruction(tbl, diag, caseSym, cargs, cargTypes, span, callNode, true),
+    inferUnionCaseConstruction(tbl, diag, caseSym, cargs, cargTypes, span, callNode, true, expected),
     expected
   )
   recordCtorSigNode(tbl, callNode, caseSym, caseTy, sc.genericNames)
@@ -23931,7 +23997,17 @@ func inferQualifiedCaseCtorExpected(
 ): Type {
   match unionCaseSymbolOf(tbl, fn) {
     case Some(caseSym) -> {
-      val actual = adoptUnionCaseExpected(tbl, true, inferExpr(sc, tbl, sigs, diag, e), expected)
+      // Arguments that give a type parameter different types (T0110) take it from `expected` instead, as a bare
+      // case's do (#10713).
+      val first: List[Diagnostic] = newList()
+      val inferred = inferExpr(sc, tbl, sigs, first, e)
+      if diagnosticsHaveCode(first, "T0110") and expectsCaseUnion(caseSym, expected) {
+        return inferCaseCtorExpected(sc, tbl, sigs, diag, fn, cargs, caseSym, e.span, e.nodeId, expected)
+      }
+      for d in first {
+        diag.add(d)
+      }
+      val actual = adoptUnionCaseExpected(tbl, true, inferred, expected)
       noteCaseRangeAgainstExpected(tbl, caseSym, cargs, expected)
       if widensStructurally(expected, actual) {
         val scratch: List[Diagnostic] = newList()
@@ -23946,6 +24022,20 @@ func inferQualifiedCaseCtorExpected(
       }
     }
     case None -> adoptUnionCaseExpected(tbl, false, inferExpr(sc, tbl, sigs, diag, e), expected)
+  }
+}
+
+// Whether `expected` is a closed instantiation of the union `caseSym` belongs to.
+func expectsCaseUnion(caseSym: in Symbol, expected: in Type): Bool {
+  if not typeIsClosed(expected) {
+    return false
+  }
+  match caseSym.kind {
+    case DKUnionCase(parentId, _) -> match unrefine(expected) {
+      case TyUser(eid, _, _) -> symbolIdEq(eid, parentId)
+      case _ -> false
+    }
+    case _ -> false
   }
 }
 
@@ -24377,7 +24467,7 @@ func inferExprExpectedCore(
         adoptUnionCaseExpected(
           tbl,
           true,
-          inferUnionCaseConstruction(tbl, diag, caseSym, newList(), newList(), e.span, e.nodeId, false),
+          inferUnionCaseConstruction(tbl, diag, caseSym, newList(), newList(), e.span, e.nodeId, false, tyErrorSilent()),
           expected
         )
       }
