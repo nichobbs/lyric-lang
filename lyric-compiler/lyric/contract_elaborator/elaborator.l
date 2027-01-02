@@ -751,7 +751,8 @@ func patternBoundNames(pat: in Pattern): List[String] {
   acc
 }
 
-func collectPatternNames(pat: in Pattern, acc: in List[String]): Unit {
+/// Appends every name `pat` binds to `acc`.
+pub func collectPatternNames(pat: in Pattern, acc: in List[String]): Unit {
   match pat.kind {
     case PBinding(n, innerOpt) -> {
       acc.add(n)

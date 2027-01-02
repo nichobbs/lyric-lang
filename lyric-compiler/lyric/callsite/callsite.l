@@ -23,7 +23,7 @@ import Std.String as Str
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Expand
-import Lyric.ContractElaborator.{anyInBlock, anyInExpr, mapExpr}
+import Lyric.ContractElaborator.{anyInBlock, anyInExpr, collectPatternNames, mapExpr}
 
 /// The name of the precondition entry of `name`.
 pub func preName(name: in String): String {
@@ -219,32 +219,104 @@ func namesParam(params: in List[Param], name: in String): Bool {
   false
 }
 
-// Whether `e` is a construct that can bind a name a sibling call's rewrite cannot see past: a binder of a member's
-// name in a lambda or quantifier, or a `match` or a block, whose bindings are not inspected. The last two could be
-// narrowed to the names they actually bind; until then such a clause stays callee-checked.
+// Whether `e` binds one of `members`' names: in a lambda, a quantifier, a `match` arm's pattern or a statement of a
+// block. The rewrite of a bare member name does not follow scopes, so such a clause stays callee-checked.
 func mayShadowMember(e: in Expr, members: in List[String]): Bool {
   match e.kind {
-    case ELambda(ps, _) -> {
+    case ELambda(ps, body) -> {
       for p in ps {
         if members.contains(p.name) {
           return true
         }
       }
-      false
+      blockBindsMember(body, members)
     }
     case EForall(binders, _, _, _) -> bindsMember(binders, members)
     case EExists(binders, _, _, _) -> bindsMember(binders, members)
-    case EMatch(_, _) -> true
-    case EBlock(_) -> true
-    case EUnsafe(_) -> true
-    case EIf(_, thenBranch, elseBranch, _) -> isBlockBranch(thenBranch) or
+    case EMatch(_, arms) -> {
+      for arm in arms {
+        if patternBindsMember(arm.pattern, members) or branchBindsMember(arm.body, members) {
+          return true
+        }
+      }
+      false
+    }
+    case EBlock(blk) -> blockBindsMember(blk, members)
+    case EUnsafe(blk) -> blockBindsMember(blk, members)
+    case EIf(_, thenBranch, elseBranch, _) -> branchBindsMember(thenBranch, members) or
       (
         match elseBranch {
-          case Some(b) -> isBlockBranch(b)
+          case Some(b) -> branchBindsMember(b, members)
           case None -> false
         }
       )
     case _ -> false
+  }
+}
+
+func patternBindsMember(pat: in Pattern, members: in List[String]): Bool {
+  val names: List[String] = newList()
+  collectPatternNames(pat, names)
+  for n in names {
+    if members.contains(n) {
+      return true
+    }
+  }
+  false
+}
+
+func branchBindsMember(b: in ExprOrBlock, members: in List[String]): Bool {
+  match b {
+    case EOBBlock(blk) -> blockBindsMember(blk, members)
+    case EOBExpr(_) -> false
+  }
+}
+
+// Expressions nested in the statements are visited by the caller; this looks at what the statements themselves bind.
+func blockBindsMember(blk: in Block, members: in List[String]): Bool {
+  for st in blk.statements {
+    if statementBindsMember(st, members) {
+      return true
+    }
+  }
+  false
+}
+
+func statementBindsMember(st: in Statement, members: in List[String]): Bool {
+  match st.kind {
+    case SLocal(binding) -> match binding {
+      case LBVal(pat, _, _) -> patternBindsMember(pat, members)
+      case LBVar(name, _, _) -> members.contains(name)
+      case LBLet(name, _, _) -> members.contains(name)
+    }
+    case STry(body, catches, finallyBlock) -> {
+      for c in catches {
+        match c.bindName {
+          case Some(name) -> if members.contains(name) { return true }
+          case None -> ()
+        }
+        if blockBindsMember(c.body, members) {
+          return true
+        }
+      }
+      blockBindsMember(body, members) or
+        (match finallyBlock { case Some(f) -> blockBindsMember(f, members); case None -> false })
+    }
+    case SDefer(body) -> blockBindsMember(body, members)
+    case SScope(binding, body) -> (match binding { case Some(name) -> members.contains(name); case None -> false }) or
+      blockBindsMember(body, members)
+    case SFor(_, pat, _, body) -> patternBindsMember(pat, members) or blockBindsMember(body, members)
+    case SWhile(_, _, body) -> blockBindsMember(body, members)
+    case SLoop(_, body) -> blockBindsMember(body, members)
+    case SItem(_) -> true
+    case SAssign(_, _, _) -> false
+    case SReturn(_) -> false
+    case SBreak(_) -> false
+    case SContinue(_) -> false
+    case SThrow(_) -> false
+    case SInvariant(_) -> false
+    case SExpr(_) -> false
+    case SRule(_, _) -> false
   }
 }
 
