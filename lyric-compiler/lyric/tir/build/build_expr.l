@@ -3926,8 +3926,7 @@ pub func buildExpr(env: in BuildEnv, e: in Expr): Option[TExpr] {
   stampErrorPositions(env, errorsBefore, e.span)
   match built {
     case Some(t) -> {
-      val copyKey = recordCopySiteKey(e.span)
-      if env.ctx.tbl.arrayCopySites.containsKey(copyKey) or env.ctx.tbl.arrayCopyGenericSites.containsKey(copyKey) {
+      if env.ctx.tbl.arrayCopySites.containsKey(e.nodeId) or env.ctx.tbl.arrayCopyGenericSites.containsKey(e.nodeId) {
         match t.ty {
           case TArray(_, _) -> return Some(value = TExpr(id = freshNodeId(env), ty = t.ty, span = t.span, kind = XArrayCopy(inner = t)))
           // A `buffer[T]` is shared by a copy (copy on write): a backend whose buffer is a handle needs the site (D1246), native's is
@@ -4272,11 +4271,11 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
       if env.ctx.tbl.recordArithSites.containsKey(e.nodeId) or env.recordSums.containsKey(e.nodeId) {
         return buildRecordArith(env, e, ty, op, lhs, rhs)
       }
-      match mapGet(env.ctx.tbl.recordEqSites, recordCopySiteKey(e.span)) {
+      match mapGet(env.ctx.tbl.recordEqSites, e.nodeId) {
         case Some(site) -> return buildRecordEq(env, e, ty, site, lhs, rhs)
         case None -> ()
       }
-      match mapGet(env.ctx.tbl.wrapEqSites, recordCopySiteKey(e.span)) {
+      match mapGet(env.ctx.tbl.wrapEqSites, e.nodeId) {
         case Some(site) -> return buildWrapEq(env, e, ty, site, lhs, rhs)
         case None -> ()
       }
@@ -5515,7 +5514,7 @@ func buildLocalCore(env: in BuildEnv, s: in Statement, binding: in Px.LocalBindi
             val d = declareLocal(env, name, want, true)
             // An array has no uninitialised state: the checker records its zero value (D167).
             val zero: Option[TExpr] = match want {
-              case TArray(_, _) -> if env.ctx.tbl.arrayZeroSites.containsKey(recordCopySiteKey(s.span)) or env.ctx.tbl.arrayZeroGenericSites.containsKey(recordCopySiteKey(s.span)) {
+              case TArray(_, _) -> if env.ctx.tbl.arrayZeroSites.containsKey(s.nodeId) {
                 Some(value = TExpr(id = freshNodeId(env), ty = want, span = s.span, kind = XZeroValue(ty = want)))
               } else {
                 None
@@ -11966,16 +11965,9 @@ func withPrelude(env: in BuildEnv, e: in Expr, pre: in List[TStmt], call: in TEx
 /// records the omitted fields of each construction (`arrayCtorZeroArgs`), and the argument is
 /// the field type's zero.
 func zeroFilledArg(env: in BuildEnv, e: in Expr, p: in ResolvedParam, ptys: in List[Ty], i: in Int): Option[TExpr] {
-  match mapGet(env.ctx.tbl.arrayCtorZeroArgs, recordCopySiteKey(e.span)) {
+  match mapGet(env.ctx.tbl.arrayCtorZeroArgs, e.nodeId) {
     case Some(zs) -> {
-      var found = false
-      for z in zs {
-        match z {
-          case CANamed(n, _, _) -> if n == p.name { found = true }
-          case CAPositional(_) -> ()
-        }
-      }
-      if not found {
+      if not zs.contains(p.name) {
         return None
       }
       match paramTyAt(env, ptys, i, p) {

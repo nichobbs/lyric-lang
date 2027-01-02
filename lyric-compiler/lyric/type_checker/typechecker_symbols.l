@@ -871,8 +871,9 @@ pub record SymbolTable {
   /// node, or by the statement's node for `a += b`.  Consumed by
   /// `Lyric.Tir.Build`.
   recordArithSites: Map[Int, RecordArithSite]
-  recordEqSites: Map[String, RecordEqSite]
-  wrapEqSites: Map[String, WrapEqSite]
+  /// `==` / `!=` on structural records and array-holding wrappers, by the binop's `NodeId`.
+  recordEqSites: Map[Int, RecordEqSite]
+  wrapEqSites: Map[Int, WrapEqSite]
   /// One entry per `buildEqShape` call in progress: the nesting across the
   /// record and array sites it builds, which restart their own depth.
   eqShapeNesting: List[Int]
@@ -891,23 +892,19 @@ pub record SymbolTable {
   /// Compound assignments (`r.f += 1`) whose target is a range-refined
   /// field or element, keyed by the assignment's span (#8031).
   rangeCompoundSites: Map[String, RangeCheckSite]
-  /// A place read (`a`, `r.f`, `xs[i]`) of array type, keyed by its span:
+  /// A place read (`a`, `r.f`, `xs[i]`) of array type, keyed by its `NodeId`:
   /// storing it anywhere copies it (D167).  A read whose consumer only
   /// inspects the array (an index receiver, `.length`, an `==` operand, an
   /// assignment target) is removed again.
-  arrayCopySites: Map[String, ArraySite]
-  /// The place reads (by span) no consumer ever stores, so none is copied;
+  arrayCopySites: Map[Int, ArraySite]
+  /// The place reads (by `NodeId`) no consumer ever stores, so none is copied;
   /// kept apart from `arrayCopySites` because an expression the checker
   /// infers again (a scratch inference of a receiver) is recorded again.
-  arrayCopyExempt: Map[String, Bool]
-  /// The `var` declarations of array type with no initializer in a value-generic body whose length is the unresolved `N`, by span: the
-  /// AST path records their zero value again when it checks the specialisation that binds `N`, and the typed IR, which builds the
-  /// generic body itself, reads them to give the declaration an `XZeroValue` (D1235).
-  arrayZeroGenericSites: Map[String, Bool]
-  /// The place reads of array type in a value-generic body whose length is the unresolved `N`, by span: copy sites the AST
-  /// path records again when it checks the specialisation that binds `N`, which the typed IR builds from the generic body
-  /// itself and so needs at the generic span.  Removed like `arrayCopySites` when no consumer stores the read.
-  arrayCopyGenericSites: Map[String, Bool]
+  arrayCopyExempt: Map[Int, Bool]
+  /// The place reads of array type in a value-generic body whose length is the unresolved `N`, by `NodeId`: the typed IR
+  /// builds the generic body itself, so it needs them although the checker cannot spell the length.  Removed like
+  /// `arrayCopySites` when no consumer stores the read.
+  arrayCopyGenericSites: Map[Int, Bool]
   /// The resolved length of each `array[N, T]` type expression of the file
   /// whose `N` is a constant or an expression rather than a literal, keyed by
   /// `recordCopySiteKey` of the type expression; the pipeline rewrites each to
@@ -921,13 +918,11 @@ pub record SymbolTable {
   /// stringified operand whose checked type is `Char` is then recorded in
   /// `argConversionSites` as the identity `.toChar()` (`recordCharOperand`).
   markCharOperands: List[Bool]
-  /// The zero value of an initializer-less array-typed local (keyed by the
-  /// statement's span) or of an array-typed field with no default (keyed by
-  /// the field declaration's span).
-  arrayZeroSites: Map[String, Expr]
-  /// The zero-valued named arguments a record construction leaves out,
-  /// keyed by the construction's span (D167, #8042).
-  arrayCtorZeroArgs: Map[String, List[CallArg]]
+  /// The initializer-less array-typed locals the typed IR zero fills, by the statement's `NodeId`.
+  arrayZeroSites: Map[Int, Bool]
+  /// The array fields a record construction leaves out and the typed IR zero
+  /// fills, keyed by the construction's `NodeId` (D167, #8042).
+  arrayCtorZeroArgs: Map[Int, List[String]]
   /// Each construction of a value-generic record (D169), keyed by the call's
   /// span: the value arguments of the instance it builds, in parameter order,
   /// as a literal length or the name of an enclosing value generic
@@ -1244,7 +1239,6 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     rangeCompoundSites = newMap(),
     arrayCopySites = newMap(),
     arrayCopyExempt = newMap(),
-    arrayZeroGenericSites = newMap(),
     arrayCopyGenericSites = newMap(),
     arrayTypeLens = newMap(),
     arrayLenPkg = newList(),

@@ -12648,7 +12648,6 @@ test "a protected type's array field follows the zero-fill rule" {
   val ok = "package P\nprotected type T {\n  var hits: array[3, Int]\n}\n"
   val okCr = parseCheck(ok)
   assertEqualInt(diagCount(okCr), 0, "a zeroable element (" + diagCodesOf(okCr) + ")")
-  assertEqualInt(okCr.symbols.arrayZeroSites.count, 1, "the field is zero filled")
   val ctor = "package P\nopaque type B {\n  xs: array[2, Int]\n}\nprotected type T {\n  var hits: array[3, Int]\n}\nfunc mk(): Int {\n  val b = B()\n  val t = T()\n  0\n}\n"
   val ctorCr = parseCheck(ctor)
   assertEqualInt(

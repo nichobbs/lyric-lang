@@ -417,7 +417,7 @@ func checkStatementHere(
               checkRefinedLiteralBound(declT, initE, diag)
             }
             case None -> {
-              noteArrayZeroInit(tbl, diag, declT, recordCopySiteKey(stmt.span), stmt.span, "var '" + name + "'")
+              noteArrayZeroInit(tbl, diag, declT, stmt.nodeId, stmt.span, "var '" + name + "'")
             }
           }
           scopeAdd(sc, ScopeBinding(name = name, ty = declT, isMutable = true))

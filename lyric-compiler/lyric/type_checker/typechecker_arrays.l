@@ -136,8 +136,8 @@ func poisonedArraySite(sp: in Span): ArraySite {
 }
 
 func addArrayCopySite(tbl: in SymbolTable, e: in Expr, t: in Type): Unit {
-  val key = recordCopySiteKey(e.span)
-  if tbl.arrayCopySites.containsKey(key) or tbl.arrayCopyExempt.containsKey(key) {
+  val key = e.nodeId
+  if key == 0 or tbl.arrayCopySites.containsKey(key) or tbl.arrayCopyExempt.containsKey(key) {
     return
   }
   val site = match arraySiteOf(tbl, t, e.span) {
@@ -211,8 +211,8 @@ pub func noteArrayStore(tbl: in SymbolTable, e: in Expr, t: in Type): Unit {
 /// or `==` operand, an assignment target, an `inout` argument), never stored:
 /// it is not copied.
 pub func exemptArrayCopy(tbl: in SymbolTable, e: in Expr): Unit {
-  val key = recordCopySiteKey(e.span)
-  if not tbl.arrayCopyExempt.containsKey(key) {
+  val key = e.nodeId
+  if key != 0 and not tbl.arrayCopyExempt.containsKey(key) {
     tbl.arrayCopyExempt.add(key, true)
   }
   if tbl.arrayCopySites.containsKey(key) {
@@ -804,22 +804,21 @@ func zeroRecord(
 }
 
 /// A declaration of array type `declT` with no initializer is filled with its
-/// zero value: recorded under `key`, or T0156 when the
-/// element type has no zero.
+/// zero value: T0156 when the element type has no zero.  The `var` statement
+/// `node` is recorded for the typed IR to fill (0 for a field, which the
+/// backends zero by type).
 pub func noteArrayZeroInit(
   tbl: in SymbolTable,
   diag: in List[Diagnostic],
   declT: in Type,
-  key: in String,
+  node: in Int,
   sp: in Span,
   what: in String,
 ): Unit {
   val zsp = Span(startPos = sp.startPos, endPos = sp.startPos)
   match unrefine(declT) {
     case TyArray(Some(_), _, _) -> match zeroExprFor(tbl, declT, zsp, 0) {
-      case Some(z) -> if not tbl.arrayZeroSites.containsKey(key) {
-        tbl.arrayZeroSites.add(key, z)
-      }
+      case Some(_) -> recordArrayZeroSite(tbl, node)
       case None -> diag.add(
         errorDiagnostic(
           "T0156",
@@ -829,10 +828,14 @@ pub func noteArrayZeroInit(
         )
       )
     }
-    case TyArray(None, _, _) -> if inValueGenericBody(tbl) and not tbl.arrayZeroGenericSites.containsKey(key) {
-      tbl.arrayZeroGenericSites.add(key, true)
-    }
+    case TyArray(None, _, _) -> if inValueGenericBody(tbl) { recordArrayZeroSite(tbl, node) }
     case _ -> ()
+  }
+}
+
+func recordArrayZeroSite(tbl: in SymbolTable, node: in Int): Unit {
+  if node != 0 and not tbl.arrayZeroSites.containsKey(node) {
+    tbl.arrayZeroSites.add(node, true)
   }
 }
 
@@ -1306,6 +1309,7 @@ pub func recordWrapEq(
   lhs: in Type,
   rhs: in Type,
   negate: Bool,
+  node: in Int,
   span: in Span,
 ): Unit {
   if not typeEquiv(lhs, rhs) or not isEqWrapperType(tbl, lhs) {
@@ -1324,10 +1328,9 @@ pub func recordWrapEq(
       )
     }
     case Ok(shape) -> {
-      val key = recordCopySiteKey(span)
-      if not tbl.wrapEqSites.containsKey(key) {
+      if node != 0 and not tbl.wrapEqSites.containsKey(node) {
         tbl.wrapEqSites.add(
-          key,
+          node,
           WrapEqSite(shape = shape, valueType = typeExprForRefWithVars(tbl, lhs, span), negate = negate)
         )
       }
@@ -1679,7 +1682,7 @@ pub func warnBufferCopyBeforeWriteLoop(tbl: in SymbolTable, diag: in List[Diagno
     val s = blk.statements[i]
     match s.kind {
       case SLocal(LBVar(name, _, Some(init))) -> {
-        val key = recordCopySiteKey(peelParens(init).span)
+        val key = peelParens(init).nodeId
         val isBufferCopy = isPlaceExprKind(peelParens(init)) and
           match mapGet(tbl.arrayCopySites, key) {
             case Some(site) -> site.len == runtimeArrayLength() and
