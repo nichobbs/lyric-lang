@@ -2127,7 +2127,7 @@ func callbacksRuntimeItems(used: in List[String], items: in List[LPackageItem]):
       maxLocals = 2
     )
   )
-  items.add(LPFuncs(funcsClass = cls, fns = fns, staticVals = statics))
+  items.add(LPFuncs(funcsClass = cls, fns = fns, staticVals = statics, initClasses = newList()))
 }
 
 func makeGeneratorFactory(headers: in JvmHeaders, decl: in FunctionDecl, genClass: in String, pkgName: in String): LFunc {
@@ -5145,6 +5145,8 @@ pub func codegenPackageWithSigs(
   unsafeFieldLockNames: in Map[String, Bool],
   // docs/70 phase 4b (D930): the package's built TIR, empty unless `--via-tir` asked for it.
   tir: in List[TirLower.TirUnitInput] = newList(),
+  // Binary names of the host classes whose static initialisers must run before this package's (D1726).
+  initClasses: in List[String] = newList(),
 ): LPackage {
   val pkgName = segmentsToJvmPath(file.packageDecl.path.segments)
   val funcsClass = pkgName
@@ -6187,7 +6189,7 @@ pub func codegenPackageWithSigs(
   if runtimeHelperUsed(usedRuntimeHelpers, tupleClassHelperName()) {
     items.add(LPRecord(rec = buildTupleClassRecord(funcsClass)))
   }
-  items.add(LPFuncs(funcsClass = funcsClass, fns = fns, staticVals = staticVals))
+  items.add(LPFuncs(funcsClass = funcsClass, fns = fns, staticVals = staticVals, initClasses = initClasses))
 
   // J2b closures (#2665): drain the accumulated lambda closures into package
   // items, and — if any lambda was emitted, OR this package's own signatures
