@@ -5877,7 +5877,7 @@ func addSynthesizedHelpers(file: in SourceFile, syms: in SymbolTable, withCovari
 /// `Result[Greeter, E]`, D211) passed through the conversion function the
 /// checker synthesized for it, which is added to the file.
 func applyCovariantSites(file: in SourceFile, syms: in SymbolTable): SourceFile {
-  val pending: Map[String, String] = newMap()
+  val pending: Map[Int, String] = newMap()
   for k in mapKeys(syms.covariantSites) {
     match mapGet(syms.covariantSites, k) {
       case Some(helper) -> pending.add(k, helper)
@@ -5887,7 +5887,7 @@ func applyCovariantSites(file: in SourceFile, syms: in SymbolTable): SourceFile 
   val converted = mapExprsInFile(
     file,
     { e: Expr ->
-      val key = recordCopySiteKey(e.span)
+      val key = e.nodeId
       match mapGet(pending, key) {
         case Some(helper) -> {
           pending.remove(key)
@@ -5915,8 +5915,8 @@ func applyCovariantSites(file: in SourceFile, syms: in SymbolTable): SourceFile 
 /// `file` with each stringified operand of a structured type
 /// (`SymbolTable.showSites`, D282) passed through the function the checker
 /// synthesized to render it, which is added to the file.  The wrapping call has
-/// no source span: it is a `String`, and a span-keyed side table must never
-/// type it as the operand it wraps.
+/// no source span and no `NodeId`, so no side table types it as the operand it
+/// wraps.
 pub func lowerShowSites(file: in SourceFile, syms: in SymbolTable): SourceFile {
   val have: Map[String, Bool] = newMap()
   lowerShowSpec(file, syms.showSites, syms.showHelpers, have)
@@ -5928,14 +5928,14 @@ pub func lowerShowSites(file: in SourceFile, syms: in SymbolTable): SourceFile {
 /// and each helper added is recorded there.
 func lowerShowSpec(
   file: in SourceFile,
-  sites: in Map[String, String],
+  sites: in Map[Int, String],
   helpers: in List[FunctionDecl],
   have: in Map[String, Bool],
 ): SourceFile {
   if sites.count == 0 {
     return file
   }
-  val pending: Map[String, String] = newMap()
+  val pending: Map[Int, String] = newMap()
   for k in mapKeys(sites) {
     match mapGet(sites, k) {
       case Some(helper) -> pending.add(k, helper)
@@ -5946,7 +5946,7 @@ func lowerShowSpec(
   val converted = mapExprsInFile(
     file,
     { e: Expr ->
-      val key = recordCopySiteKey(e.span)
+      val key = e.nodeId
       match mapGet(pending, key) {
         case Some(helper) -> {
           pending.remove(key)

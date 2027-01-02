@@ -1467,14 +1467,7 @@ func adoptUnsignedIntLiteral(tbl: in SymbolTable, e: in Expr, actual: in Type, e
   }
   match unsignedLiteralSuffix(expected) {
     case Some(sfx) -> {
-      val key = recordCopySiteKey(e.span)
-      if tbl.argConversionSites.containsKey(key) {
-        tbl.argConversionSites.remove(key)
-      }
-      tbl.argConversionSites.add(
-        key,
-        ArgConversionSite(method = intLiteralSiteMethod(sfx), startOffset = e.span.startPos.offset)
-      )
+      recordArgConversionSite(tbl, e.nodeId, e.span, intLiteralSiteMethod(sfx))
     }
     case None -> ()
   }
@@ -1525,14 +1518,19 @@ pub func adoptFloatLiteralType(tbl: in SymbolTable, e: in Expr, actual: in Type,
 }
 
 func recordFloatLiteralSite(tbl: in SymbolTable, e: in Expr): Unit {
-  val key = recordCopySiteKey(e.span)
-  if tbl.argConversionSites.containsKey(key) {
-    tbl.argConversionSites.remove(key)
+  recordArgConversionSite(tbl, e.nodeId, e.span, floatLiteralSiteMethod())
+}
+
+// Record that the node `node` at `sp` is converted by `method`, replacing an
+// earlier record.  A node with no id is not recorded.
+func recordArgConversionSite(tbl: in SymbolTable, node: in Int, sp: in Span, method: in String): Unit {
+  if node == 0 {
+    return
   }
-  tbl.argConversionSites.add(
-    key,
-    ArgConversionSite(method = floatLiteralSiteMethod(), startOffset = e.span.startPos.offset)
-  )
+  if tbl.argConversionSites.containsKey(node) {
+    tbl.argConversionSites.remove(node)
+  }
+  tbl.argConversionSites.add(node, ArgConversionSite(method = method, startOffset = sp.startPos.offset))
 }
 
 func isPlainLong(t: in Type): Bool {
@@ -8357,11 +8355,7 @@ func recordWideningSite(tbl: in SymbolTable, target: in Type, src: in Type, e: i
       if unsignedOnly and m != "toULong" {
         return
       }
-      val key = recordCopySiteKey(e.span)
-      if tbl.argConversionSites.containsKey(key) {
-        tbl.argConversionSites.remove(key)
-      }
-      tbl.argConversionSites.add(key, ArgConversionSite(method = m, startOffset = e.span.startPos.offset))
+      recordArgConversionSite(tbl, e.nodeId, e.span, m)
     }
     case None -> ()
   }
@@ -8712,9 +8706,8 @@ func recordUnsignedOperand(tbl: in SymbolTable, t: in Type, e: in Expr): Unit {
       if spellsUnsigned(e) {
         return
       }
-      val key = recordCopySiteKey(e.span)
-      if not tbl.argConversionSites.containsKey(key) {
-        tbl.argConversionSites.add(key, ArgConversionSite(method = m, startOffset = e.span.startPos.offset))
+      if not tbl.argConversionSites.containsKey(e.nodeId) {
+        recordArgConversionSite(tbl, e.nodeId, e.span, m)
       }
     }
     case None -> ()
@@ -8773,11 +8766,7 @@ func recordArgConversion(tbl: in SymbolTable, arg: in CallArg, paramTy: in Type,
   val argExpr = match arg { case CAPositional(ex) -> ex; case CANamed(_, ex, _) -> ex }
   match wideningMethod(paramTy, argTy) {
     case Some(m) -> {
-      val key = recordCopySiteKey(argExpr.span)
-      if tbl.argConversionSites.containsKey(key) {
-        tbl.argConversionSites.remove(key)
-      }
-      tbl.argConversionSites.add(key, ArgConversionSite(method = m, startOffset = argExpr.span.startPos.offset))
+      recordArgConversionSite(tbl, argExpr.nodeId, argExpr.span, m)
     }
     case None -> ()
   }
@@ -14528,12 +14517,8 @@ func recordUnsignedLiteralPattern(
       case NoIntSuffix -> match unsignedLiteralSuffix(ty) {
         case Some(usfx) -> {
           if intValueFitsType(v, ty) {
-            val key = recordCopySiteKey(pat.span)
-            if not tbl.argConversionSites.containsKey(key) {
-              tbl.argConversionSites.add(
-                key,
-                ArgConversionSite(method = intLiteralSiteMethod(usfx), startOffset = pat.span.startPos.offset)
-              )
+            if not tbl.argConversionSites.containsKey(pat.nodeId) {
+              recordArgConversionSite(tbl, pat.nodeId, pat.span, intLiteralSiteMethod(usfx))
             }
           } else {
             diag.add(errorDiagnostic("T0015", "literal " + toString(v) + " is out of range for type " + renderType(ty), pat.span))
@@ -26305,11 +26290,12 @@ func covariantFlow(tbl: in SymbolTable, expected: in Type, actual: in Type, e: i
   }
   match covariantHelperName(tbl, actual, expected) {
     case Some(name) -> {
-      val key = recordCopySiteKey(e.span)
-      if tbl.covariantSites.containsKey(key) {
-        tbl.covariantSites.remove(key)
+      if e.nodeId != 0 {
+        if tbl.covariantSites.containsKey(e.nodeId) {
+          tbl.covariantSites.remove(e.nodeId)
+        }
+        tbl.covariantSites.add(e.nodeId, name)
       }
-      tbl.covariantSites.add(key, name)
       true
     }
     case None -> false
