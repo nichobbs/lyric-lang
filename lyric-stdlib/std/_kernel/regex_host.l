@@ -22,7 +22,7 @@ import Std.Core
 
 extern type Regex = "System.Text.RegularExpressions.Regex"
 
-extern type Match = "System.Text.RegularExpressions.Match"
+extern type NetMatch = "System.Text.RegularExpressions.Match"
 
 extern type TimeSpan = "System.TimeSpan"
 
@@ -81,7 +81,7 @@ pub record HostMatch {
 }
 
 pub func hostMatchOne(r: in Regex, input: in String): HostMatch {
-  val m: Match = r.Match(input)
+  val m: NetMatch = r.Match(input)
   HostMatch(success = m.Success, index = m.Index, length = m.Length, value = m.Value)
 }
 
