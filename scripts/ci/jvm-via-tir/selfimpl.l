@@ -13,7 +13,7 @@ interface Pick {
 record Acc {
   n: Int
 
-  // A method of the type's own body that names `Self` is called with the record's own descriptor.
+  // A method of the type's own body that names `Self` keeps `Object` for it.
   func plus(self: in Self, other: in Self): Self {
     Acc(n = self.n + other.n)
   }

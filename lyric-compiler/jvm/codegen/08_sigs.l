@@ -261,9 +261,34 @@ func declaringPath(interner: in DefPathInterner, sym: in SymbolId): String {
   }
 }
 
+func isSelfTy(t: in Ty): Bool {
+  match t {
+    case TParam(_, i) -> i == selfParamIndex()
+    case _ -> false
+  }
+}
+
+/// `spec` with `Self` where the member's own declaration in its type writes it: a method of a type's body that names
+/// `Self` is declared with an `Object` slot (the function behind it has the implementing type substituted), which is what
+/// a consumer of the built library, reading only the type's declaration, calls.
+func overlaySelf(spec: in JvmSigSpec, member: in JvmSigSpec): JvmSigSpec {
+  val offset = spec.tys.count - member.tys.count
+  val tys: List[Ty] = newList()
+  var i = 0
+  while i < spec.tys.count {
+    val j = i - offset
+    tys.add(if j >= 0 and isSelfTy(member.tys[j]) { member.tys[j] } else { spec.tys[i] })
+    i = i + 1
+  }
+  spec.copy(tys = tys, ret = if isSelfTy(member.ret) { member.ret } else { spec.ret })
+}
+
 func addFnSpec(headers: in JvmHeaders, interner: in DefPathInterner, f: in TFnDecl): Unit {
   val name = specName(interner, f.sym)
-  val spec = specOfFn(name, f)
+  val spec = match mapGet(headers.sigs.typeMembers, f.sym.id) {
+    case Some(m) -> overlaySelf(specOfFn(name, f), m)
+    case None -> specOfFn(name, f)
+  }
   val path = declaringPath(interner, f.sym)
   addSpec(headers.sigs.bySpan, spanIndexKey(path, f.span), spec)
   addSpec(headers.sigs.byName, path + "|" + name, spec)
