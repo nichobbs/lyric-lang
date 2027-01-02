@@ -4281,8 +4281,7 @@ pub func pipeCheckFront(
     }
   }
 
-  // Record `.copy(...)` → constructor call, a cross-package function value →
-  // its forwarding lambda, a widened function-value call argument → its
+  // Record `.copy(...)` → constructor call, a widened function-value call argument → its
   // explicit conversion, an unannotated function-valued local → its checked
   // type as the annotation (#7711), an unannotated `newList()`/`newMap()`/
   // `None` local → the type its uses fix as the annotation (#7788), a call

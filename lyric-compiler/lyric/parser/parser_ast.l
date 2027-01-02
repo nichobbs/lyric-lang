@@ -1735,21 +1735,6 @@ pub record ArraySite {
   span: Span
 }
 
-/// A reference to another package's function used as a VALUE (not called),
-/// recorded by the type checker (`SymbolTable.funcRefSites`, keyed by
-/// `recordCopySiteKey` of the reference's span) and desugared by
-/// `Lyric.Tir.Build` into the typed forwarding lambda
-/// `{ p0: T0, ... -> Pkg.f(p0, ...) }`: `calleeSegs` is the function's
-/// package path plus its name, `paramTypes` its parameter types rendered
-/// fully qualified.
-pub record FuncRefSite {
-  calleeSegs: List[String]
-  paramTypes: List[TypeExpr]
-  /// The function's result type rendered the same way, when it has one.
-  retType: Option[TypeExpr]
-  startOffset: Int
-}
-
 /// An expression the type checker converted implicitly, made explicit as
 /// `expr.<method>()` by `Lyric.Tir.Build`: a numeric widening
 /// the backends cannot see (`Int` for a `Long` parameter of a call through a

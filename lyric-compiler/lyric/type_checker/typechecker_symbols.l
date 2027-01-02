@@ -566,12 +566,9 @@ pub record SymbolTable {
   /// the type's synthesized construction checker (#7222).  Consumed by
   /// `Lyric.Tir.Build`.
   invariantCtorSites: Map[Int, String]
-  /// Every cross-package function reference used as a value, keyed like
-  /// `recordCopySites` (see `Lyric.Parser.FuncRefSite`).
-  funcRefSites: Map[String, FuncRefSite]
-  /// Span keys of call callees, whose function reference is a call rather
-  /// than a value and is never desugared.
-  funcRefCallees: Map[String, Bool]
+  /// The `NodeId`s of call callees, whose function reference is a call rather
+  /// than a value.
+  funcRefCallees: Map[Int, Bool]
   /// The function each bare or package-qualified call resolved to, keyed by
   /// `Lyric.Parser.methodCallSiteKey` of its callee, as the rendered DefPath of
   /// the declaration (`Pkg::name(paramTypes)`, docs/70 §4.2).  The backends
@@ -1158,7 +1155,6 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     packageReexports = newMap(),
     recordCopySites = newMap(),
     invariantCtorSites = newMap(),
-    funcRefSites = newMap(),
     funcRefCallees = newMap(),
     calleeSites = newMap(),
     exprTypes = newMap(),
