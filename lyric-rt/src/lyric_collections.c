@@ -453,6 +453,13 @@ LyricMap* lyric_map_new_custom(int32_t vals_are_refs, uint64_t (*key_hash)(int64
     return m;
 }
 
+LyricMap* lyric_map_new_scalar_custom(int32_t vals_are_refs, uint64_t (*key_hash)(int64_t), int32_t (*key_eq)(int64_t, int64_t)) {
+    LyricMap* m = lyric_map_new(0, vals_are_refs);
+    m->key_hash = key_hash;
+    m->key_eq = key_eq;
+    return m;
+}
+
 static void map_rehash(LyricMap* m, int64_t newCap) {
     LyricMapSlot* old = m->slots;
     int64_t oldCap = m->cap;

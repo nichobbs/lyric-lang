@@ -448,6 +448,8 @@ LyricMap* lyric_map_new(int32_t keys_are_strings, int32_t vals_are_refs);
  * compiler synthesises them per key type to implement D172's equality. The map
  * holds a strong reference to every key. */
 LyricMap* lyric_map_new_custom(int32_t vals_are_refs, uint64_t (*key_hash)(int64_t), int32_t (*key_eq)(int64_t, int64_t));
+/* As lyric_map_new_custom for scalar keys (floats): the key slot holds the value, not a reference. */
+LyricMap* lyric_map_new_scalar_custom(int32_t vals_are_refs, uint64_t (*key_hash)(int64_t), int32_t (*key_eq)(int64_t, int64_t));
 /* Hash helpers the synthesised key functions call: `lyric_hash_mix` folds
  * `x` into `h`; the others hash a String by text and a Float/Double so that
  * both zeros hash alike and every NaN does (D172). */

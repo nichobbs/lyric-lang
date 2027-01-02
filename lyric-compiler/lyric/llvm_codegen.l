@@ -852,6 +852,9 @@ func hostTyToNOpt(ctx: in Ctx, h: in Tir.HostTypeRef): Option[NType] {
   if args.count == 2 and h.name == "System.Collections.Generic.Dictionary`2" {
     return Some(value = mapNType(ctx, args[0], args[1]))
   }
+  if args.count == 1 and h.name == "System.Collections.Generic.HashSet`1" {
+    return Some(value = mapNType(ctx, args[0], NI1))
+  }
   None
 }
 
@@ -6290,6 +6293,7 @@ func runtimeDecls(): List[NFunc] {
   decls.add(mkDecl2("lyric_args_set", NVoid, NI32, NPtr(pointee = p8)))
   decls.add(mkDecl2("lyric_map_new", p8, NI32, NI32))
   decls.add(mkDecl3("lyric_map_new_custom", p8, NI32, p8, p8))
+  decls.add(mkDecl3("lyric_map_new_scalar_custom", p8, NI32, p8, p8))
   decls.add(mkDecl2("lyric_hash_mix", NI64, NI64, NI64))
   decls.add(mkDecl1("lyric_string_hash", NI64, lyricStringNType()))
   decls.add(mkDecl1("lyric_hash_double", NI64, NDouble))
@@ -6887,6 +6891,11 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
         case Some(n) -> if LlvmTir.tirListElemOk(n) { Some(value = listNType(ctx, n)) } else { None }
         case None -> None
       }
+    } else if h.name == "System.Collections.Generic.HashSet`1" and h.args.count == 1 {
+      match tirInstArg(ctx, known, h.args[0]) {
+        case Some(kn) -> if LlvmTir.tirMapKeyOk(kn) { Some(value = mapNType(ctx, kn, NI1)) } else { None }
+        case None -> None
+      }
     } else if h.name == "System.Collections.Generic.Dictionary`2" and h.args.count == 2 {
       match tirInstArg(ctx, known, h.args[0]) {
         case Some(kn) -> match tirInstArg(ctx, known, h.args[1]) {
@@ -6914,7 +6923,8 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
 /// lower.  The one table both the per-unit and the instance registration read.
 func tirCollectionIntrinsic(pkg: in String, name: in String): Bool {
   if pkg == "Std.CollectionsHost" {
-    return name == "newList" or name == "newListWithCapacity" or name == "newMap" or name == "dictGetKeys" or
+    return name == "newList" or name == "newListWithCapacity" or name == "newMap" or name == "newSet" or
+      name == "dictGetKeys" or
       name == "dictGetValues"
   }
   pkg == "Std.Collections" and (name == "mapKeys" or name == "mapValues" or name == "mapGet" or name == "mapSize")
@@ -8508,7 +8518,7 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   if ipkg == "Std.CollectionsHost" and not isSomeExpr(decl.body) {
     return tirInstMiss(fsym, "3")
   }
-  if bare == "mapGet" or bare == "dictGetKeys" or bare == "dictGetValues" or bare == "newList" or bare == "newListWithCapacity" or bare == "newMap" or bare == "panic" or bare == "print" or bare == "println" {
+  if bare == "mapGet" or bare == "dictGetKeys" or bare == "dictGetValues" or bare == "newList" or bare == "newListWithCapacity" or bare == "newMap" or bare == "newSet" or bare == "panic" or bare == "print" or bare == "println" {
     return tirInstMiss(fsym, "4")
   }
   val gkey = ipkg + "." + bare + "/" + decl.params.count.toString()

@@ -12,8 +12,7 @@
 //!   lyric test --target jvm lyric-compiler/lyric/structural_tostring_self_test.l
 //!   lyric test --target native lyric-compiler/lyric/structural_tostring_native_self_test.l
 //!
-//! This is the native copy: `--target native` has no `Set` (N0007), so it leaves
-//! out the `Set` case; the other cases are the same.
+//! This is the native copy of the shared test.
 //!
 //! Imports only `Std.*`, so no `LYRIC_LOAD_COMPILER=1` is needed.
 @test_module
@@ -197,6 +196,19 @@ test "Map: {k: v}, ordered by the rendered key" {
   assertEqual(toString(mp), "{o: P(x = 0, y = 0)}", "record values")
 }
 
+test "Set: {a, b}, ordered by the rendered member" {
+  val s: Set[String] = newSet()
+  assertEqual(toString(s), "{}", "empty set")
+  s.add("z")
+  s.add("a")
+  assertEqual(toString(s), "{a, z}", "string members")
+  val n: Set[Int] = newSet()
+  n.add(3)
+  n.add(1)
+  n.add(2)
+  assertEqual(toString(n), "{1, 2, 3}", "int members")
+}
+
 test "ref record: fields, and a cycle stops" {
   val a = Cell(n = 1, next = None)
   assertEqual(toString(a), "Cell(n = 1, next = None)", "no cycle")
@@ -228,4 +240,22 @@ test "a type that arrives through another package renders like any union" {
       assertEqual(showIt(e), text, "through a type parameter")
     }
   }
+}
+
+// #8652: a bare case with no expected type is a value of its enum.
+test "enum: a bare case with no expected type renders by name" {
+  assertEqual(toString(Green), "Green", "bare case")
+  val c = Red
+  assertEqual("" + c, "Red", "bare case bound by val")
+}
+
+test "fixed array: [a, b]" {
+  val xs: array[3, Int] = [1, 2, 3]
+  assertEqual(toString(xs), "[1, 2, 3]", "ints")
+  val ps: array[2, P] = [P(x = 1, y = 2), P(x = 3, y = 4)]
+  assertEqual("${ps}", "[P(x = 1, y = 2), P(x = 3, y = 4)]", "records")
+  val grid: array[2, array[2, Int]] = [[1, 2], [3, 4]]
+  assertEqual(toString(grid), "[[1, 2], [3, 4]]", "nested")
+  assertEqual(toString(Box(v = xs)), "Box(v = [1, 2, 3])", "record field")
+  assertEqual(showIt(xs), "[1, 2, 3]", "through a type parameter")
 }

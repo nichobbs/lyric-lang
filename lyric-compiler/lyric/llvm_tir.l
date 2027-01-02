@@ -1364,6 +1364,8 @@ func tyToN(env: in TirLowerEnv, t: in Ty): Option[NType] {
       weakType(env, h.args[0])
     } else if h.name == "System.Collections.Generic.Dictionary`2" {
       mapType(env, h)
+    } else if h.name == "System.Collections.Generic.HashSet`1" and h.args.count == 1 {
+      mapType(env, setAsMapHost(h.args[0]))
     } else {
       listType(env, t)
     }
@@ -1472,6 +1474,30 @@ func isMapTy(t: in Ty): Bool {
   }
 }
 
+/// `Set[T]` is the runtime's map from `T` to a `Bool` that is never read: it hashes, compares and counts its members as a
+/// `Map` does its keys.
+func isSetTy(t: in Ty): Bool {
+  match t {
+    case TExtern(h) -> h.name == "System.Collections.Generic.HashSet`1" and h.args.count == 1
+    case _ -> false
+  }
+}
+
+func setAsMapHost(elem: in Ty): HostTypeRef {
+  val args: List[Ty] = newList()
+  args.add(elem)
+  args.add(TPrim(kind = TPBool))
+  HostTypeRef(name = "System.Collections.Generic.Dictionary`2", args = args)
+}
+
+/// The map type a `Set[T]` is lowered as; any other type is itself.
+func setAsMapTy(t: in Ty): Ty {
+  match t {
+    case TExtern(h) -> if isSetTy(t) { TExtern(host = setAsMapHost(h.args[0])) } else { t }
+    case _ -> t
+  }
+}
+
 func mapKeyVal(c: in LCtx, t: in Ty): Option[List[NType]] {
   match t {
     case TExtern(h) -> if h.args.count == 2 {
@@ -1494,14 +1520,19 @@ func mapKeyVal(c: in LCtx, t: in Ty): Option[List[NType]] {
   }
 }
 
-/// An empty map of type `t`; the caller owns it.  A `String` key sets the key flag, a scalar
-/// does not.
-func newMapOf(c: in LCtx, t: in Ty): Val {
+/// An empty map of type `t` (a `Set` is one, see `setAsMapTy`); the caller owns it.  A `String` key sets the key flag, a
+/// scalar does not.
+func newMapOf(c: in LCtx, t0: in Ty): Val {
+  val t = setAsMapTy(t0)
   val mt = match tyToN(c.env, t) { case Some(x) -> x; case None -> return unsupported(c, "a map of " + renderTy(t)) }
   val kv = match mapKeyVal(c, t) { case Some(x) -> x; case None -> return unsupported(c, "a map of " + renderTy(t)) }
   val keyTy = match t { case TExtern(h) -> h.args[0]; case _ -> return unsupported(c, "a map of " + renderTy(t)) }
   if isStructuredKey(keyTy, kv[0]) {
-    return newStructuredKeyMapOf(c, mt, keyTy, kv)
+    return customKeyMapOf(c, mt, keyTy, kv, "lyric_map_new_custom")
+  }
+  if isFloatN(kv[0]) {
+    // The kernel compares a scalar key by its bits, which splits the two zeros and the NaN payloads (D172).
+    return customKeyMapOf(c, mt, keyTy, kv, "lyric_map_new_scalar_custom")
   }
   val keyFlag = if isStringN(kv[0]) { 1i64 } else { 0i64 }
   val valFlag = elemFlag(kv[1]).toLong()
@@ -1519,7 +1550,7 @@ func newMapOf(c: in LCtx, t: in Ty): Val {
 /// `a == b` and `a != b` on two borrowed maps (D172): equal sizes, and every key of `a` present in `b` with an equal value,
 /// through `lyric_map_equal` over the code generator's value-slot equality (kind `mapKeyEq` over the value type).
 func lowerMapEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, a: in Val, b: in Val): Val {
-  val valTy = match ty {
+  val valTy = match setAsMapTy(ty) {
     case TExtern(h) -> if h.args.count == 2 {
       h.args[1]
     } else {
@@ -1597,9 +1628,10 @@ func lowerValueEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, nt: in NType, a: in
   }
 }
 
-/// An empty map whose keys are records, unions or arrays: `lyric_map_new_custom` over the hash and equality functions the
-/// code generator synthesises for the key type (`mapKeyHash`, `mapKeyEq`).
-func newStructuredKeyMapOf(c: in LCtx, mt: in NType, keyTy: in Ty, kv: in List[NType]): Val {
+/// An empty map whose keys the runtime hashes and compares through the functions the code generator synthesises for the key
+/// type (`mapKeyHash`, `mapKeyEq`): records, unions and arrays (`lyric_map_new_custom`, which counts the key references) and
+/// floats (`lyric_map_new_scalar_custom`).
+func customKeyMapOf(c: in LCtx, mt: in NType, keyTy: in Ty, kv: in List[NType], ctor: in String): Val {
   val hashFn = match scanFnOf(c, "mapKeyHash", keyTy, kv[0]) {
     case Some(f) -> f
     case None -> return unsupported(c, "a map keyed by " + renderTy(keyTy))
@@ -1630,24 +1662,25 @@ func newStructuredKeyMapOf(c: in LCtx, mt: in NType, keyTy: in Ty, kv: in List[N
   args.add(NArg(ty = NI32, value = NLitInt(v = elemFlag(kv[1]).toLong(), ty = NI32)))
   args.add(NArg(ty = i8ptr(), value = NLocal(name = hp)))
   args.add(NArg(ty = i8ptr(), value = NLocal(name = ep)))
-  val raw = callRt(c, "lyric_map_new_custom", i8ptr(), args)
+  val raw = callRt(c, ctor, i8ptr(), args)
   val d = tmp(c)
   c.insns.add(NBitcast(dest = d, fromTy = i8ptr(), value = raw, toTy = mt))
   Val(ty = mt, value = NLocal(name = d), owned = true)
 }
 
-/// The `Map` members that are one kernel call; the receiver is `ins[0]`.
+/// The `Map` and `Set` members that are one kernel call; the receiver is `ins[0]`.
 func lowerMapBuiltin(c: in LCtx, name: in String, ins: in List[TExpr]): Option[Val] {
-  if ins.count == 0 or not isMapTy(ins[0].ty) or not tyLowers(c.env, ins[0].ty) {
+  if ins.count == 0 or not (isMapTy(ins[0].ty) or isSetTy(ins[0].ty)) or not tyLowers(c.env, ins[0].ty) {
     return None
   }
   val isAdd = (name == "Map.add" or name == "Map.set") and ins.count == 3
-  val isHas = name == "Map.containsKey" and ins.count == 2
-  val isRemove = name == "Map.remove" and ins.count == 2
-  val isCount = name == "Map.count" and ins.count == 1
-  val isClear = name == "Map.clear" and ins.count == 1
+  val isSetAdd = name == "Set.add" and ins.count == 2
+  val isHas = (name == "Map.containsKey" or name == "Set.contains") and ins.count == 2
+  val isRemove = (name == "Map.remove" or name == "Set.remove") and ins.count == 2
+  val isCount = (name == "Map.count" or name == "Set.count") and ins.count == 1
+  val isClear = (name == "Map.clear" or name == "Set.clear") and ins.count == 1
   val isHasValue = name == "Map.containsValue" and ins.count == 2
-  if not (isAdd or isHas or isRemove or isCount or isClear or isHasValue) {
+  if not (isAdd or isSetAdd or isHas or isRemove or isCount or isClear or isHasValue) {
     return None
   }
   val m = borrow(c, lowerExpr(c, ins[0]))
@@ -1686,12 +1719,12 @@ func lowerMapBuiltin(c: in LCtx, name: in String, ins: in List[TExpr]): Option[V
     return Some(value = Val(ty = NI32, value = NLocal(name = d)))
   }
   val k = borrow(c, lowerExpr(c, ins[1]))
-  if isAdd {
-    val v = borrow(c, lowerExpr(c, ins[2]))
+  if isAdd or isSetAdd {
+    val v = if isAdd { Some(value = borrow(c, lowerExpr(c, ins[2]))) } else { None }
     val args: List[NArg] = newList()
     args.add(NArg(ty = i8ptr(), value = mp))
     args.add(NArg(ty = NI64, value = slotOf(c, k)))
-    args.add(NArg(ty = NI64, value = slotOf(c, v)))
+    args.add(NArg(ty = NI64, value = match v { case Some(x) -> slotOf(c, x); case None -> NLitInt(v = 0i64, ty = NI64) }))
     callRtVoid(c, "lyric_map_set", args)
     return Some(value = unitVal())
   }
@@ -4255,7 +4288,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             lowerValueEq(c, op, ins[0].ty, nt, a, b)
           } else if isEqualityOp(op) and listEqOperand(c, ins[0].ty) {
             lowerListEq(c, op, ins[0].ty, a, b)
-          } else if isEqualityOp(op) and isMapTy(ins[0].ty) and nTypeToIrString(a.ty) == nTypeToIrString(b.ty) {
+          } else if isEqualityOp(op) and (isMapTy(ins[0].ty) or isSetTy(ins[0].ty)) and nTypeToIrString(a.ty) == nTypeToIrString(b.ty) {
             lowerMapEq(c, op, ins[0].ty, a, b)
           } else if isEqualityOp(op) and (isByValueRecordTy(c, ins[0].ty) or isTupleTy(ins[0].ty)) and nTypeToIrString(a.ty) == nTypeToIrString(b.ty) {
             lowerValueEq(c, op, ins[0].ty, nt, a, b)
@@ -6339,7 +6372,7 @@ func lowerMapSizeOrGet(c: in LCtx, e: in TExpr, name: in String, args: in List[T
 
 /// `newList()` and `newListWithCapacity(n)`.
 func lowerCollectionIntrinsic(c: in LCtx, e: in TExpr, name: in String, args: in List[TArg]): Val {
-  if name == "newMap" and isMapTy(e.ty) {
+  if (name == "newMap" and isMapTy(e.ty)) or (name == "newSet" and isSetTy(e.ty)) {
     return newMapOf(c, e.ty)
   }
   if (name == "mapKeys" or name == "mapValues" or name == "dictGetKeys" or name == "dictGetValues") and isListTy(e.ty) and args.count == 1 {
@@ -10137,6 +10170,8 @@ func lowerFor(c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr
       }
       case _ -> if isBufferTy(iter.ty) {
         lowerForBuffer(c, label, pat, iter, body)
+      } else if isSetTy(iter.ty) {
+        lowerForSet(c, label, pat, iter, body)
       } else {
         lowerForList(c, label, pat, iter, body)
       }
@@ -10269,6 +10304,37 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
   }
   val l = borrow(c, lowerExpr(c, iter))
   lowerForListOver(c, label, pat, l, el, body)
+}
+
+/// `for x in s` on a `Set`: the loop runs over a snapshot of the members taken when it starts.
+func lowerForSet(c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, body: in TExpr): Unit {
+  val elem = match iter.ty {
+    case TExtern(h) -> h.args[0]
+    case _ -> {
+      c.problems.add("a for over " + renderTy(iter.ty))
+      return
+    }
+  }
+  val lt = match tyToN(c.env, TSlice(element = elem)) {
+    case Some(x) -> x
+    case None -> {
+      c.problems.add("a for over " + renderTy(iter.ty))
+      return
+    }
+  }
+  val el = match tyToN(c.env, elem) {
+    case Some(x) -> x
+    case None -> {
+      c.problems.add("a for over " + renderTy(iter.ty))
+      return
+    }
+  }
+  val s = borrow(c, lowerExpr(c, iter))
+  val raw = callRt(c, "lyric_map_keys", i8ptr(), arg1(i8ptr(), listAsI8(c, s)))
+  val d = tmp(c)
+  c.insns.add(NBitcast(dest = d, fromTy = i8ptr(), value = raw, toTy = lt))
+  val keys = borrow(c, Val(ty = lt, value = NLocal(name = d), owned = true))
+  lowerForListOver(c, label, pat, keys, el, body)
 }
 
 /// `for x in a` on an array held as a list: the loop runs over a copy of the list, so the body

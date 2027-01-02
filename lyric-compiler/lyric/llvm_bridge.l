@@ -1874,7 +1874,7 @@ func isHostCollectionExtern(key: in String): Bool {
   }
   val rest = Str.substring(key, prefix.length)
   val name = match Str.indexOf(rest, "(") { case Some(at) -> Str.substring(rest, 0, at); case None -> rest }
-  name == "newList" or name == "newListWithCapacity" or name == "newMap" or name == "tryGetValue" or
+  name == "newList" or name == "newListWithCapacity" or name == "newMap" or name == "newSet" or name == "tryGetValue" or
     name == "dictGetKeys" or
     name == "dictGetValues"
 }

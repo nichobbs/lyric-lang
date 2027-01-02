@@ -718,3 +718,89 @@ test "== on lists of records, unions, tuples and lists compares elements (ASan)"
   val r = compileAndRunAsan(src)
   assertEqualInt(r.exitCode, 15, "list equality is structural for every element type")
 }
+
+// #10721: `Set[T]` is the runtime map from `T` with an unread value.
+test "Set of Int, String and record members: add, contains, remove, count, clear, for (ASan)" {
+  val src = "package T\n" + "import Std.Collections\n" + "import Std.Set\n" + "record Pt {\n  x: Int\n  y: String\n}\n" +
+    "func main(): Int {\n" +
+    "  val s: Set[Int] = newSet()\n" +
+    "  s.add(3)\n  s.add(4)\n  s.add(3)\n" +
+    "  var code = 0\n" +
+    "  if s.count == 2 and s.contains(3) and not s.contains(5) {\n    code = code + 1\n  }\n" +
+    "  if s.remove(3) and not s.remove(3) and s.count == 1 {\n    code = code + 2\n  }\n" +
+    "  var sum = 0\n" +
+    "  for x in s {\n    sum = sum + x\n  }\n" +
+    "  if sum == 4 {\n    code = code + 4\n  }\n" +
+    "  s.clear()\n" +
+    "  if s.count == 0 and not s.contains(4) {\n    code = code + 8\n  }\n" +
+    "  val names: Set[String] = newSet()\n" +
+    "  names.add(\"a\" + \"b\")\n  names.add(\"ab\")\n" +
+    "  if names.count == 1 and names.contains(\"a\" + \"b\") {\n    code = code + 16\n  }\n" +
+    "  val pts: Set[Pt] = newSet()\n" +
+    "  pts.add(Pt(x = 1, y = \"p\"))\n  pts.add(Pt(x = 1, y = \"p\"))\n  pts.add(Pt(x = 2, y = \"q\"))\n" +
+    "  if pts.count == 2 and pts.contains(Pt(x = 2, y = \"q\")) {\n    code = code + 32\n  }\n" +
+    "  var n = 0\n" +
+    "  for p in pts {\n    n = n + p.x\n  }\n" +
+    "  if n == 3 {\n    code = code + 64\n  }\n" +
+    "  code\n" +
+    "}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 127, "set members behave as on dotnet")
+}
+
+test "Std.Set functions, set equality and sets inside records (ASan)" {
+  val src = "package T\n" + "import Std.Collections\n" + "import Std.Set\n" + "record Bag {\n  s: Set[String]\n}\n" +
+    "func set2(a: in String, b: in String): Set[String] {\n" +
+    "  val s: Set[String] = newSet()\n  setAdd(s, a)\n  setAdd(s, b)\n  s\n}\n" +
+    "func main(): Int {\n" +
+    "  var code = 0\n" +
+    "  val a = set2(\"x\", \"y\")\n  val b = set2(\"y\", \"x\")\n  val c = set2(\"y\", \"z\")\n" +
+    "  if a == b and a != c {\n    code = code + 1\n  }\n" +
+    "  if setSize(setUnion(a, c)) == 3 and setSize(setIntersection(a, c)) == 1 and setSize(setDifference(a, c)) == 1 {\n" +
+    "    code = code + 2\n  }\n" +
+    "  if setEquals(a, b) and not setEquals(a, c) and setIsSubset(a, setUnion(a, c)) {\n    code = code + 4\n  }\n" +
+    "  val xs = setToSlice(a)\n" +
+    "  if xs.length == 2 and setSize(setFromSlice(xs)) == 2 {\n    code = code + 8\n  }\n" +
+    "  if Bag(s = a) == Bag(s = b) and Bag(s = a) != Bag(s = c) {\n    code = code + 16\n  }\n" +
+    "  val bags: Set[Bag] = newSet()\n  bags.add(Bag(s = a))\n" +
+    "  if bags.contains(Bag(s = b)) and not bags.contains(Bag(s = c)) {\n    code = code + 32\n  }\n" +
+    "  code\n" +
+    "}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 63, "set algebra, equality and hashing")
+}
+
+test "Double keys: both zeros and every NaN are one Map key and Set member (ASan)" {
+  val src = "package T\n" + "import Std.Collections\n" + "import Std.Set\n" + "func nan(z: in Double): Double = z / z\n" +
+    "func main(): Int {\n" +
+    "  var code = 0\n" +
+    "  val s: Set[Double] = newSet()\n" +
+    "  s.add(0.0)\n  s.add(-0.0)\n  s.add(nan(0.0))\n  s.add(nan(0.0))\n" +
+    "  if s.count == 2 and s.contains(-0.0) and s.contains(nan(0.0)) {\n    code = code + 1\n  }\n" +
+    "  val m: Map[Double, Int] = newMap()\n" +
+    "  m.add(0.0, 1)\n  m.add(-0.0, 2)\n  m.add(nan(0.0), 3)\n" +
+    "  if m.count == 2 and m[0.0] == 2 and m[nan(0.0)] == 3 {\n    code = code + 2\n  }\n" +
+    "  code\n" +
+    "}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 3, "float keys follow D172")
+}
+
+test "Float keys follow D172, and a for over a Set walks the members it started with (ASan)" {
+  val src = "package T\n" + "import Std.Collections\n" + "import Std.Set\n" + "func nan(z: in Float): Float = z / z\n" +
+    "func main(): Int {\n" +
+    "  var code = 0\n" +
+    "  val z: Float = 0.0\n" +
+    "  val s: Set[Float] = newSet()\n" +
+    "  s.add(z)\n  s.add(-z)\n  s.add(nan(z))\n  s.add(nan(z))\n" +
+    "  if s.count == 2 and s.contains(-z) and s.contains(nan(z)) {\n    code = code + 1\n  }\n" +
+    "  val names: Set[String] = newSet()\n" +
+    "  names.add(\"a\" + \"b\")\n  names.add(\"c\" + \"d\")\n" +
+    "  var seen = 0\n" +
+    "  for n in names {\n    names.remove(n)\n    names.add(n + n)\n    seen = seen + 1\n  }\n" +
+    "  if seen == 2 and names.count == 2 and names.contains(\"abab\") {\n    code = code + 2\n  }\n" +
+    "  code\n" +
+    "}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 3, "float keys and snapshot iteration")
+}
