@@ -204,6 +204,48 @@ cp "$work/dot/bin/DotLib.dll" "$work/dotout/"
 got="$(cd "$work/dotout" && dotnet exec DotApp.dll)"
 [ "$got" = 8 ] || { echo "::error::dot-named default: got '$got', want 8"; exit 1; }
 
+# A consumer's call of a library function whose aspect reads `call.caller` reports the consumer's position (D1720).
+mkdir -p "$work/where/src" "$work/whereapp/src" "$work/whereout"
+manifest WhereLib > "$work/where/lyric.toml"
+cat > "$work/where/src/main.l" <<'LYRIC'
+package WhereLib
+
+import Std.Core
+
+aspect Where {
+  matches: name in { whereFrom }
+  around(args) -> ret {
+    ret = match call.caller {
+      case Some(at) -> at.file + ":" + toString(at.line)
+      case None -> proceed(args)
+    }
+  }
+}
+
+pub func whereFrom(): String {
+  "no caller"
+}
+LYRIC
+{ manifest WhereApp; printf '\n[dependencies]\n"WhereLib" = { path = "../where" }\n'; } > "$work/whereapp/lyric.toml"
+cat > "$work/whereapp/src/main.l" <<'LYRIC'
+package WhereApp
+
+import Std.Core
+import WhereLib
+
+func main(): Unit {
+  println(whereFrom())
+  val f: () -> String = whereFrom
+  println(f())
+}
+LYRIC
+"$lyric_bin" build --manifest "$work/where/lyric.toml" >/dev/null
+"$lyric_bin" build --manifest "$work/whereapp/lyric.toml" -o "$work/whereout/WhereApp.dll" >/dev/null
+cp "$work/where/bin/WhereLib.dll" "$work/whereout/"
+got="$(cd "$work/whereout" && dotnet exec WhereApp.dll)"
+want=$'main.l:7\nno caller'
+[ "$got" = "$want" ] || { echo "::error::call.caller across packages: got '$got', want '$want'"; exit 1; }
+
 # What a consumer evaluates may read the library's private `val`s and call its private functions: defaults, generic
 # bodies and generic contracts (#10319).  The interface declares them hidden.
 mkdir -p "$work/priv/src" "$work/privapp/src" "$work/privout"

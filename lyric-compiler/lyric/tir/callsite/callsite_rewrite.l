@@ -1269,6 +1269,7 @@ pub func rewriteCallsites(
   val ifaces = collectIfacePres(interner, all)
   val impls = collectImplMethods(interner, all)
   val implPres = collectImplPres(interner, all)
+  val callers = collectCallerEntries(interner, all)
   // A function with entries in the bundle is found in `entries`; any other is looked up in its library's interface.
   val restored = Restored(dep = dep, cache = newMap(), names = newMap())
   val res: List[PackageBuild] = newList()
@@ -1291,10 +1292,18 @@ pub func rewriteCallsites(
       { x: TExpr -> None },
       { x: TExpr -> rewriteCall(c, interner, entries, sites, ifaces, impls, implPres, restored, x) }
     )
+    val symbols: Map[Int, TSymEntry] = newMap()
+    for s in pb.pkg.symbols {
+      if not symbols.containsKey(s.sym.id) {
+        symbols.add(s.sym.id, s)
+      }
+    }
+    // The position is added after the precondition rewrite, which calls the unchecked body of a function.
+    val positions = newWalker({ x: TExpr -> None }, { x: TExpr -> redirectCaller(c, interner, callers, restored, symbols, x) })
     val rewrite = { f: TFnDecl ->
       c.pkg[0] = packageOf(interner, f.sym)
       match f.body {
-        case Some(b) -> f.copy(body = Some(value = walkExpr(w, b)))
+        case Some(b) -> f.copy(body = Some(value = walkExpr(positions, walkExpr(w, b))))
         case None -> f
       }
     }

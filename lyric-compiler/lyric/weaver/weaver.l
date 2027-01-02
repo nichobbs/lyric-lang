@@ -69,6 +69,7 @@ import Lyric.ContractElaborator as CE
 import Lyric.Resolve.{perFileImports}
 import Std.String as Str
 import Lyric.AnnotationMetaEmit.{aspectConfigBlockName}
+import Lyric.CallsiteExpand.{callerName, callerFileParam, callerLineParam, callerColumnParam}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. Glob matching (POSIX-ish subset).
@@ -182,9 +183,11 @@ record RewriteCtx {
   /// Name of the renamed `__aspect_target` (or the next-inner wrapper)
   /// that `proceed(args)` substitutes to.
   targetName: String
-  /// Parameter names of the matched function, forwarded as positional
-  /// args by `proceed(args)`.
+  /// Parameter names of the matched function.
   paramNames: List[String]
+  /// What `proceed(args)` forwards positionally: the parameter names, with the
+  /// caller's position first when the target is a wrapper that takes it.
+  proceedArgs: List[String]
   /// Config field names the weaver materialises into `__aspect_cfg_<n>`
   /// locals (#683).  `config.<n>` member accesses for any of these names
   /// are rewritten to `__aspect_cfg_<n>` paths regardless of whether the
@@ -232,8 +235,7 @@ record RewriteCtx {
   ///   - A0042 — `@inline_template` `args.<n>` does not match a
   ///             parameter of the matched function (#681).
   ///   - A0043 — `call.<n>` references an unknown context field
-  ///             (e.g. `call.caller`, whose caller-site capture is
-  ///             unimplemented; docs/26 §4.3).
+  ///             (docs/26 §4.3).
   ///   - A0044 — `config.<n>` references a declared field that has
   ///             no default and a type `config` does not read from the
   ///             environment (docs/26 §8).  Surfaced at weave time to replace
@@ -294,11 +296,13 @@ func newRewriteCtx(
   weaveDiags: in List[WeaveDiagEntry],
   retVarOpt: in Option[String],
   targetIsAsync: in Bool,
+  proceedArgs: in List[String],
 ): RewriteCtx {
   RewriteCtx(
     at = at,
     targetName = targetName,
     paramNames = paramNames,
+    proceedArgs = proceedArgs,
     configFields = configFields,
     configNoDefault = configNoDefault,
     callFields = callFields,
@@ -673,9 +677,9 @@ func paramListContains(paramNames: in List[String], name: in String): Bool {
 func rewriteExpr(ctx: in RewriteCtx, expr: in Expr): Expr {
   if isProceedCall(expr) {
     if ctx.callFields.containsKey("elapsed") {
-      return proceedSubstitutionTimed(ctx.at, ctx.targetName, ctx.paramNames, ctx.targetReturnsUnit, ctx.targetIsAsync)
+      return proceedSubstitutionTimed(ctx.at, ctx.targetName, ctx.proceedArgs, ctx.targetReturnsUnit, ctx.targetIsAsync)
     }
-    return proceedSubstitution(ctx.at, ctx.targetName, ctx.paramNames, ctx.targetIsAsync)
+    return proceedSubstitution(ctx.at, ctx.targetName, ctx.proceedArgs, ctx.targetIsAsync)
   }
   match tryMemberRewrite(ctx, expr) {
     case Some(replaced) -> return replaced
@@ -905,7 +909,8 @@ func rewriteContractClauseArgs(
     funcName,
     weaveDiags,
     None,
-    false
+    false,
+    paramNames
   )
   match cc {
     case CCRequires(e, s) -> CCRequires(expr = rewriteExpr(ctx, e), span = s)
@@ -1883,13 +1888,119 @@ func collectCallRefsBlock(blk: in Block, into: in Map[String, Bool]): Unit {
 /// `modulePath`, `sourceLocation`, `annotations`, `aspect`.  The
 /// runtime field `elapsed` (#1298) materialises as a mutable
 /// `var __lyric_call_elapsed: Option[Int] = None` that the timed
-/// proceed substitution assigns into.  `caller` is not available
-/// (caller-site capture is unimplemented; docs/26 §4.3) — references
-/// surface as A0043 diagnostics handled by the rewriter.
+/// proceed substitution assigns into.  `caller` is built from the
+/// `__lyric_caller_*` parameters of the wrapper (`callerName`).
 /// DRIFT WARNING: keep this set in lockstep with the A0043 "recognised
 /// fields" list in `weaveDiagsToDiagnostics::WDCallUnknown` — adding a
 /// field here without removing it from that list yields a diagnostic
 /// that names the field as unrecognised even after it works.
+// `Std.SourceLoc.callerLocation(file, line, column)`.
+func mkCallerLocationCall(at: in Span, file: in Expr, line: in Expr, column: in Expr): Expr {
+  val path: List[String] = newList()
+  path.add("Std")
+  path.add("SourceLoc")
+  path.add("callerLocation")
+  val args: List[CallArg] = newList()
+  args.add(CAPositional(expr = file))
+  args.add(CAPositional(expr = line))
+  args.add(CAPositional(expr = column))
+  Expr(kind = ECall(fn = makePathExpr(at, path), args = args), span = at)
+}
+
+// The caller's position when it is not known: what a call that reaches the function other than by a direct call passes.
+func mkNoCallerArgs(at: in Span): List[Expr] {
+  val res: List[Expr] = newList()
+  res.add(mkStringLit(at, ""))
+  res.add(Expr(kind = ELiteral(lit = LInt(value = 0i64, suffix = NoIntSuffix, raw = "0")), span = at))
+  res.add(Expr(kind = ELiteral(lit = LInt(value = 0i64, suffix = NoIntSuffix, raw = "0")), span = at))
+  res
+}
+
+func callerParamNames(): List[String] {
+  val res: List[String] = newList()
+  res.add(callerFileParam)
+  res.add(callerLineParam)
+  res.add(callerColumnParam)
+  res
+}
+
+// The wrapper's parameters: the caller's position, then the function's own.
+func withCallerParams(at: in Span, params: in List[Param]): List[Param] {
+  val res: List[Param] = newList()
+  val names = callerParamNames()
+  var i = 0
+  while i < names.count {
+    val tyName = if i == 0 { "String" } else { "Int" }
+    res.add(
+      Param(
+        mode = PMIn,
+        modeExplicit = false,
+        name = names[i],
+        ty = TypeExpr(kind = TRef(path = ModulePath(segments = singleSeg(tyName), span = at)), span = at),
+        dflt = None,
+        annotations = newList(),
+        span = at
+      )
+    )
+    i = i + 1
+  }
+  for p in params {
+    res.add(p)
+  }
+  res
+}
+
+// `parts`, with the caller's position ahead of them.
+func withCallerNames(parts: in List[String]): List[String] {
+  val res = callerParamNames()
+  for p in parts {
+    res.add(p)
+  }
+  res
+}
+
+// True when any aspect of `aspects` reads `call.caller`.
+func aspectsReadCaller(aspects: in List[AspectDecl]): Bool {
+  for a in aspects {
+    match a.around {
+      case Some(around) -> {
+        val refs: Map[String, Bool] = newMap()
+        collectCallRefsBlock(around.body, refs)
+        if refs.containsKey("caller") {
+          return true
+        }
+      }
+      case None -> ()
+    }
+  }
+  false
+}
+
+// `fn` of a woven chain whose aspects read `call.caller`: it calls the entry that takes the position, with none.
+func buildCallerForwarder(at: in Span, fn: in FunctionDecl, wrapper: in FunctionDecl): FunctionDecl {
+  val args: List[CallArg] = newList()
+  for a in mkNoCallerArgs(at) {
+    args.add(CAPositional(expr = a))
+  }
+  for p in fn.params {
+    args.add(CAPositional(expr = singleSegPathExpr(at, p.name)))
+  }
+  val call = Expr(kind = ECall(fn = singleSegPathExpr(at, callerName(fn.name)), args = args), span = at)
+  val value = if fn.isAsync { Expr(kind = EAwait(inner = call), span = at) } else { call }
+  val stmts: List[Statement] = newList()
+  if bmodeIsUnitReturn(fn.ret) {
+    stmts.add(Statement(kind = SExpr(expr = value), span = at))
+  } else {
+    stmts.add(Statement(kind = SReturn(value = Some(value = value)), span = at))
+  }
+  wrapper.copy(
+    visibility = fn.visibility,
+    name = fn.name,
+    params = fn.params,
+    body = Some(value = FBBlock(block = Block(statements = stmts, span = at)))
+  )
+}
+
 func buildCallPrelude(
   at: in Span,
   originalFn: in FunctionDecl,
@@ -1971,6 +2082,24 @@ func buildCallPrelude(
     present.add("aspect", true)
   }
 
+  // caller : Option[SourceLoc] — the position the wrapper was passed.
+  if refs.containsKey("caller") {
+    stmts.add(
+      mkValStmt(
+        at,
+        "__lyric_call_caller",
+        None,
+        mkCallerLocationCall(
+          at,
+          singleSegPathExpr(at, callerFileParam),
+          singleSegPathExpr(at, callerLineParam),
+          singleSegPathExpr(at, callerColumnParam)
+        )
+      )
+    )
+    present.add("caller", true)
+  }
+
   // elapsed : Option[Int] — `Some(ms)` after `proceed` returns, `None`
   // before / when the body never calls `proceed` (docs/26 §4.3,
   // Q-aspects-003).  Starts at None; `proceedSubstitutionTimed`
@@ -1993,6 +2122,7 @@ func buildWrapper(
   callTargetName: in String,
   site: in WeaveSite,
   contractsEnabled: in Bool = true,
+  forwardCaller: in Bool = false,
 ): FunctionDecl {
   // `around` presence is verified by the caller.
   val around = match aspect.around {
@@ -2051,7 +2181,8 @@ func buildWrapper(
     originalFn.name,
     site.weaveDiags,
     around.retName,
-    originalFn.isAsync
+    originalFn.isAsync,
+    if forwardCaller { withCallerNames(paramNames) } else { paramNames }
   )
 
   val rewiredBody = rewriteBlock(ctx, around.body)
@@ -2651,30 +2782,28 @@ func packagePathString(file: in SourceFile): String {
   segmentsJoin(file.packageDecl.path.segments)
 }
 
-// True if the file already has `import Std.Time`.
-func hasStdTimeImport(imports: in List[ImportDecl]): Bool {
-  var i = 0
-  while i < imports.count {
-    val imp = imports[i]
-    if imp.path.segments.count == 2 and imp.path.segments[0] == "Std" and imp.path.segments[1] == "Time" {
+// True if `imports` already names the package `Std.<name>`.
+func hasStdImport(imports: in List[ImportDecl], name: in String): Bool {
+  for imp in imports {
+    if imp.path.segments.count == 2 and imp.path.segments[0] == "Std" and imp.path.segments[1] == name {
       return true
     }
-    i = i + 1
   }
   false
 }
 
-// Return a copy of `imports` with a synthetic `import Std.Time` appended.
-func addStdTimeImport(imports: in List[ImportDecl], span: in Span): List[ImportDecl] {
+// `imports` with a synthetic `import Std.<name>` appended, unless it has one.
+func addStdImport(imports: in List[ImportDecl], name: in String, span: in Span): List[ImportDecl] {
+  if hasStdImport(imports, name) {
+    return imports
+  }
   val result: List[ImportDecl] = newList()
-  var i = 0
-  while i < imports.count {
-    result.add(imports[i])
-    i = i + 1
+  for imp in imports {
+    result.add(imp)
   }
   val segs: List[String] = newList()
   segs.add("Std")
-  segs.add("Time")
+  segs.add(name)
   result.add(
     ImportDecl(
       path = ModulePath(segments = segs, span = span),
@@ -2688,22 +2817,17 @@ func addStdTimeImport(imports: in List[ImportDecl], span: in Span): List[ImportD
   result
 }
 
-/// True iff any `aspect { around ... }` item's body references
-/// `call.elapsed` — i.e. weaving this file will synthesise calls to
-/// `Std.Time.monotonicNanos` (#1298).
-/// DRIFT WARNING: if a future `call.<field>` also requires an auto-injected
-/// import (as `call.elapsed` requires `Std.Time`), extend BOTH this function
-/// and `injectWeaveImports` — mirror the `"elapsed"` / `Std.Time` pattern.
-pub func weaveNeedsStdTime(file: in SourceFile): Bool {
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
+// True iff any local `aspect` body reads `call.<field>`.  A library template's body is not read here
+// (`mayReadCaller` stands for it).
+func weaveReads(file: in SourceFile, field: in String): Bool {
+  for item in file.items {
+    match item.kind {
       case IAspect(decl) -> {
         match decl.around {
           case Some(a) -> {
             val refs: Map[String, Bool] = newMap()
             collectCallRefsBlock(a.body, refs)
-            if refs.containsKey("elapsed") {
+            if refs.containsKey(field) {
               return true
             }
           }
@@ -2712,28 +2836,39 @@ pub func weaveNeedsStdTime(file: in SourceFile): Bool {
       }
       case _ -> ()
     }
-    i = i + 1
   }
   false
 }
 
-/// Return `file` with `import Std.Time` ensured (deduplicated) when
-/// weaving will materialise `call.elapsed` instrumentation; identity
-/// otherwise.  Mirrors the `Lyric.Stubbable` auto-import precedent
-/// (D100): the synthesised dependency is made explicit on the file
-/// rather than resolved ad hoc.  `weaveFile` / `weaveFileWithDiags`
-/// apply this automatically, but bridges that compute an import
-/// closure BEFORE the middle-end weave runs (the JVM bundler walks
-/// `file.imports` to decide which stdlib packages to bundle) must
-/// call it right after parse so `Std.Time` lands in the closure.
+// True when an aspect of `file` may read `call.caller`: a local one that does, or a `from` instance, whose body is
+// its template's.
+func mayReadCaller(file: in SourceFile): Bool {
+  for item in file.items {
+    match item.kind {
+      case IAspect(decl) -> {
+        match decl.from {
+          case Some(_) -> return true
+          case None -> ()
+        }
+      }
+      case _ -> ()
+    }
+  }
+  weaveReads(file, "caller")
+}
+
+/// Return `file` with the imports the weave's synthesised code needs: `Std.Time` for `call.elapsed`, `Std.SourceLoc`
+/// for `call.caller`.  `weaveFile` / `weaveFileWithDiags` apply this; bridges that compute an import closure before
+/// the weave runs (the JVM bundler walks `file.imports`) call it right after parse.
 pub func injectWeaveImports(file: in SourceFile): SourceFile {
-  if not weaveNeedsStdTime(file) {
-    return file
+  var imports = file.imports
+  if weaveReads(file, "elapsed") {
+    imports = addStdImport(imports, "Time", file.span)
   }
-  if hasStdTimeImport(file.imports) {
-    return file
+  if mayReadCaller(file) {
+    imports = addStdImport(imports, "SourceLoc", file.span)
   }
-  file.copy(imports = addStdTimeImport(file.imports, file.span))
+  file.copy(imports = imports)
 }
 
 /// Convert weave-time diagnostic entries to user-facing Diagnostic
@@ -2767,9 +2902,8 @@ func weaveDiagsToDiagnostics(errs: in List[WeaveDiagEntry]): List[Diagnostic] {
         val msg = "aspect '" + e.aspectName + "' references call." + e.fieldName + " on matched function '" + e.funcName +
           "' but the weaver does not inject a value for that field " +
           "(recognised fields: shortName, qualifiedName, modulePath, " +
-          "sourceLocation, annotations, aspect, elapsed; call.caller " +
-          "is not available — caller-site capture is unimplemented, " +
-          "see docs/26-aspects.md section 4.3)"
+          "sourceLocation, caller, annotations, aspect, elapsed; see " +
+          "docs/26-aspects.md section 4.3)"
         diags.add(errorDiagnostic("A0043", msg, e.span))
       }
       case WDConfigNoDefault -> {
@@ -2820,7 +2954,7 @@ func oneNameList(name: in String): List[String] {
 /// outermost wrapper carries `@__lyric_woven`, the renamed target and the inner
 /// wrappers carry `__aspect_` in their names.
 pub func isWeaverGenerated(fn: in FunctionDecl): Bool {
-  if Str.contains(fn.name, "__aspect_") {
+  if Str.contains(fn.name, "__aspect_") or Str.startsWith(fn.name, callerName("")) {
     return true
   }
   var i = 0
@@ -2970,6 +3104,9 @@ func weaveItemsCore(
           )
           val generatedStart = result.count
           val at = placeholderSpan(item.span)
+          // When any aspect reads `call.caller`, every wrapper takes the caller's position, the outermost is the
+          // entry `callerName` and the public name forwards to it with no position.
+          val readsCaller = aspectsReadCaller(ordered)
           // Build wrappers from innermost to outermost; outermost keeps the
           // public name, intermediates get __aspect_<AspectName>.
           val n = ordered.count
@@ -2978,7 +3115,13 @@ func weaveItemsCore(
           while i < n {
             val aspect = ordered[n - 1 - i]
             val isOutermost = (i == n - 1)
-            val wrapperName = if isOutermost { fn.name } else { fn.name + "__aspect_" + aspect.name }
+            val wrapperName = if isOutermost {
+              if readsCaller { callerName(fn.name) } else { fn.name }
+            } else {
+              fn.name + "__aspect_" + aspect.name
+            }
+            // The target `proceed` calls takes the position unless it is the original function.
+            val forwardCaller = readsCaller and i > 0
             val isTpl: Bool = inlineTemplateNames.containsKey(aspect.name)
             val site = makeWeaveSite(packagePath, isTpl, weaveDiags)
             // B'-mode: a resolved `from`-instance (docs/55 §3.2) whose
@@ -3040,19 +3183,21 @@ func weaveItemsCore(
                 consumerScope,
                 mapGet(templateOrigins, aspect.name),
                 typeIndex,
-                contractsEnabled
+                contractsEnabled,
+                readsCaller,
+                forwardCaller
               )
             } else {
-              buildWrapper(at, fn, aspect, callTarget, site, contractsEnabled)
+              buildWrapper(at, fn, aspect, callTarget, site, contractsEnabled, forwardCaller)
             }
             val wrapper = FunctionDecl(
               docComments = wrapper0.docComments,
               annotations = if early and isOutermost { wovenAnnotations(item.span) } else { wrapper0.annotations },
-              visibility = wrapper0.visibility,
+              visibility = if readsCaller and isOutermost { None } else { wrapper0.visibility },
               isAsync = wrapper0.isAsync,
               name = wrapperName,
               generics = wrapper0.generics,
-              params = wrapper0.params,
+              params = if readsCaller { withCallerParams(at, wrapper0.params) } else { wrapper0.params },
               ret = wrapper0.ret,
               whereClause = wrapper0.whereClause,
               contracts = wrapper0.contracts,
@@ -3063,11 +3208,22 @@ func weaveItemsCore(
               Item(
                 docComments = item.docComments,
                 annotations = item.annotations,
-                visibility = item.visibility,
+                visibility = if readsCaller and isOutermost { None } else { item.visibility },
                 kind = IFunc(decl = wrapper),
                 span = item.span
               )
             )
+            if readsCaller and isOutermost {
+              result.add(
+                Item(
+                  docComments = item.docComments,
+                  annotations = item.annotations,
+                  visibility = item.visibility,
+                  kind = IFunc(decl = buildCallerForwarder(at, renamedFn.copy(name = fn.name, visibility = fn.visibility), wrapper)),
+                  span = item.span
+                )
+              )
+            }
             callTarget = wrapperName
             i = i + 1
           }
@@ -3126,7 +3282,7 @@ pub func weaveFile(file: in SourceFile): SourceFile {
   // pre-scan looks for) are dropped by the weave itself (#1298).
   val file0 = injectWeaveImports(file)
   val noOrigins: Map[String, CollectedTemplate] = newMap()
-  val newItems = weaveItemsCore(file0.items, packagePathString(file0), file0.imports, noOrigins, newTypeOwnerIndex()).items
+  val newItems = weaveItemsCore(file0.items, packagePathString(file0), file.imports, noOrigins, newTypeOwnerIndex()).items
   file0.copy(items = newItems)
 }
 
@@ -3800,6 +3956,21 @@ func bmodeStringField(at: in Span, name: in String): RecordMember {
   )
 }
 
+func bmodeIntField(at: in Span, name: in String): RecordMember {
+  RMField(
+    field = FieldDecl(
+      docComments = newList(),
+      annotations = newList(),
+      visibility = Some(value = VisPub(span = at)),
+      isMutable = false,
+      name = name,
+      ty = TypeExpr(kind = TRef(path = ModulePath(segments = singleSeg("Int"), span = at)), span = at),
+      dflt = None,
+      span = at
+    )
+  )
+}
+
 func bmodeSliceStringField(at: in Span, name: in String): RecordMember {
   val sp = at
   RMField(
@@ -3829,6 +4000,9 @@ func bmodeSynthCallCtxRecordItem(at: in Span, span: in Span): Item {
   members.add(bmodeStringField(at, "sourceLocation"))
   members.add(bmodeSliceStringField(at, "annotations"))
   members.add(bmodeStringField(at, "aspectName"))
+  members.add(bmodeStringField(at, "callerFile"))
+  members.add(bmodeIntField(at, "callerLine"))
+  members.add(bmodeIntField(at, "callerColumn"))
   val rd = RecordDecl(
     name = bmodeCallCtxRecordName(),
     generics = None,
@@ -4712,6 +4886,22 @@ func buildCallPreludeShared(at: in Span, body: in Block, ctxParamName: in String
     stmts.add(mkValStmt(at, "__lyric_call_aspect", None, mkCtxFieldRead(at, ctxParamName, "aspectName")))
     present.add("aspect", true)
   }
+  if refs.containsKey("caller") {
+    stmts.add(
+      mkValStmt(
+        at,
+        "__lyric_call_caller",
+        None,
+        mkCallerLocationCall(
+          at,
+          mkCtxFieldRead(at, ctxParamName, "callerFile"),
+          mkCtxFieldRead(at, ctxParamName, "callerLine"),
+          mkCtxFieldRead(at, ctxParamName, "callerColumn")
+        )
+      )
+    )
+    present.add("caller", true)
+  }
   if refs.containsKey("elapsed") {
     stmts.add(mkVarStmt(at, "__lyric_call_elapsed", Some(value = mkOptionIntTypeExpr(at)), singleSegPathExpr(at, "None")))
     present.add("elapsed", true)
@@ -4819,7 +5009,8 @@ func buildBModeSpecializedFunction(
     specName,
     emptyDiags,
     around.retName,
-    false
+    false,
+    paramNames
   )
 
   val rewiredBody = rewriteBlock(ctx, around.body)
@@ -4985,6 +5176,8 @@ func buildBModeCallSite(
   templateOrigin: in Option[CollectedTemplate],
   typeIndex: in TypeOwnerIndex,
   contractsEnabled: in Bool = true,
+  hasCaller: in Bool = false,
+  forwardCaller: in Bool = false,
 ): FunctionDecl {
   val qualified = if site.packagePath.length > 0 { site.packagePath + "." + fn.name } else { fn.name }
   val annNames: List[String] = newList()
@@ -5006,6 +5199,19 @@ func buildBModeCallSite(
   ctxFields.add(mkNamedArg(at, "sourceLocation", mkStringLit(at, locText)))
   ctxFields.add(mkNamedArg(at, "annotations", mkStringSliceLit(at, annNames)))
   ctxFields.add(mkNamedArg(at, "aspectName", mkStringLit(at, aspect.name)))
+  val callerValues: List[Expr] = if hasCaller {
+    val names = callerParamNames()
+    val res: List[Expr] = newList()
+    for n in names {
+      res.add(singleSegPathExpr(at, n))
+    }
+    res
+  } else {
+    mkNoCallerArgs(at)
+  }
+  ctxFields.add(mkNamedArg(at, "callerFile", callerValues[0]))
+  ctxFields.add(mkNamedArg(at, "callerLine", callerValues[1]))
+  ctxFields.add(mkNamedArg(at, "callerColumn", callerValues[2]))
 
   val stmts: List[Statement] = newList()
   stmts.add(mkValStmt(at, "__lyric_callctx", None, mkRecordCtor(at, bmodeCallCtxRecordName(), ctxFields)))
@@ -5096,6 +5302,11 @@ func buildBModeCallSite(
 
   val lambdaParams: List[LambdaParam] = newList()
   val lambdaArgs: List[CallArg] = newList()
+  if forwardCaller {
+    for n in callerParamNames() {
+      lambdaArgs.add(CAPositional(expr = singleSegPathExpr(at, n)))
+    }
+  }
   var lp = 0
   while lp < fn.params.count {
     val lname = "q" + toString(lp)
@@ -5268,7 +5479,7 @@ pub func weaveFileWithDiagsAndTemplates(
     file0.items,
     templates,
     pkgPath,
-    writtenImports(file0),
+    writtenImports(file),
     spliceFileBase(file0) + file0.spliceFiles.count
   )
   val resolvedItems = resolvedFI.items
@@ -5281,12 +5492,12 @@ pub func weaveFileWithDiagsAndTemplates(
   val wr = weaveItemsCore(
     resolvedItems,
     pkgPath,
-    file0.imports,
+    file.imports,
     resolvedFI.origins,
     typeIndex,
     contractsEnabled,
     early,
-    perFileImports(file0)
+    perFileImports(file)
   )
   val allDiags: List[Diagnostic] = newList()
   var ui = 0
