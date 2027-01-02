@@ -6489,7 +6489,7 @@ func externDeclOf(ctx: in Ctx, ef: in ExternFuncDecl, typed: in Tir.TExternFuncD
 /// `_start` reaches the program through `__main_argc_argv` (clang renames a C
 /// `main(int, char**)` to it); a plain `main` there is an undefined weak
 /// symbol that traps on entry.
-func entryNameForTriple(triple: in String): String {
+pub func entryNameForTriple(triple: in String): String {
   if Str.startsWith(triple, "wasm32") {
     return "__main_argc_argv"
   }
