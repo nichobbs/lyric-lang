@@ -915,16 +915,16 @@ pub record SymbolTable {
   /// fills, keyed by the construction's `NodeId` (D167, #8042).
   arrayCtorZeroArgs: Map[Int, List[String]]
   /// Each construction of a value-generic record (D169), keyed by the call's
-  /// span: the value arguments of the instance it builds, in parameter order,
+  /// `NodeId`: the value arguments of the instance it builds, in parameter order,
   /// as a literal length or the name of an enclosing value generic
   /// parameter.  The middle end spells them on the call before
   /// monomorphisation, so a specialised body's constructions are concrete.
-  valueRecordCtorSites: Map[String, List[TypeArg]]
+  valueRecordCtorSites: Map[Int, List[TypeArg]]
   /// Each construction of a case of a union with value generic parameters,
-  /// keyed by the construction's span, at the instance it is typed as
+  /// keyed by the construction's `NodeId`, at the instance it is typed as
   /// (#8149).  Native specialises such a union per length, so the middle end
   /// names the specialisation on each construction.
-  valueUnionCtorSites: Map[String, ValueUnionCtorSite]
+  valueUnionCtorSites: Map[Int, ValueUnionCtorSite]
   /// A value-generic record's length argument written as a constant
   /// (`Grid[Width, 2]`), keyed by the argument's span: its value.
   valueTypeArgSites: Map[String, Int]

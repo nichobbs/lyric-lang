@@ -10601,6 +10601,7 @@ func noteValueRecordCtor(
   diag: in List[Diagnostic],
   sym: in Symbol,
   targs: in List[Type],
+  node: in Int,
   span: in Span,
 ): Unit {
   val gOpt = match sym.kind {
@@ -10615,9 +10616,8 @@ func noteValueRecordCtor(
     return
   }
   val vargs = match valueArgsOfInstance(params, targs, span) { case Some(v) -> v; case None -> return }
-  val key = recordCopySiteKey(span)
-  if not tbl.valueRecordCtorSites.containsKey(key) {
-    tbl.valueRecordCtorSites.add(key, vargs)
+  if node != 0 and not tbl.valueRecordCtorSites.containsKey(node) {
+    tbl.valueRecordCtorSites.add(node, vargs)
   }
 }
 
@@ -10650,10 +10650,10 @@ func valueArgsOfInstance(params: in List[GenericParam], targs: in List[Type], sp
 }
 
 // Records a construction of a case of a union with value generic parameters
-// at the instance `ty` it is typed as (#8149).  `replace` lets the typing
+// `node` at the instance `ty` it is typed as (#8149; node 0 records nothing).  `replace` lets the typing
 // against an expected type win over the construction's own inference.
 // Whether `ty` is such an instance with every length known.
-func noteValueUnionCtor(tbl: in SymbolTable, ty: in Type, span: in Span, replace: in Bool): Bool {
+func noteValueUnionCtor(tbl: in SymbolTable, ty: in Type, node: in Int, span: in Span, replace: in Bool): Bool {
   match unrefine(ty) {
     case TyUser(id, _, targs) -> match parentUnionDeclOf(tbl, id) {
       case Some(decl) -> {
@@ -10663,10 +10663,9 @@ func noteValueUnionCtor(tbl: in SymbolTable, ty: in Type, span: in Span, replace
         }
         match valueArgsOfInstance(params, targs, span) {
           case Some(vargs) -> {
-            val key = recordCopySiteKey(span)
-            if replace or not tbl.valueUnionCtorSites.containsKey(key) {
-              tbl.valueUnionCtorSites.remove(key)
-              tbl.valueUnionCtorSites.add(key, ValueUnionCtorSite(unionName = decl.name, lengths = vargs))
+            if node != 0 and (replace or not tbl.valueUnionCtorSites.containsKey(node)) {
+              tbl.valueUnionCtorSites.remove(node)
+              tbl.valueUnionCtorSites.add(node, ValueUnionCtorSite(unionName = decl.name, lengths = vargs))
             }
             true
           }
@@ -10690,11 +10689,11 @@ func noteValueUnionCaseExpected(sc: in Scope, tbl: in SymbolTable, e: in Expr, a
     case _ -> return
   }
   match unionCaseSymbolOf(tbl, fn) {
-    case Some(caseSym) -> if not noteValueUnionCtor(tbl, actual, e.span, true) {
+    case Some(caseSym) -> if not noteValueUnionCtor(tbl, actual, e.nodeId, e.span, true) {
       match caseSym.kind {
         case DKUnionCase(parentId, _) -> match unrefine(expected) {
           case TyUser(eid, _, _) -> if symbolIdEq(parentId, eid) {
-            val _ = noteValueUnionCtor(tbl, expected, e.span, true)
+            val _ = noteValueUnionCtor(tbl, expected, e.nodeId, e.span, true)
           }
           case _ -> ()
         }
@@ -11733,7 +11732,7 @@ func inferConstructionExpected(
       case Some(tid) -> TyUser(id = tid, name = sym.name, args = targs)
       case None -> tyErrorSilent()
     }
-    noteValueRecordCtor(tbl, diag, sym, targs, span)
+    noteValueRecordCtor(tbl, diag, sym, targs, nodeId, span)
     // #1485: an opaque type's representation is hidden.
     if ctorIsOpaque(sym) and sym.isImported {
       diag.add(
@@ -13403,7 +13402,7 @@ func inferUnionCaseConstruction(
         val targs = inferGenericArgs(gnames, ftypes, orderedArgTypes)
         recordCaseFieldWidenings(tbl, uc, ftypes, gnames, ownersOfKey(gnames, decl.name), targs, args, argTypes)
         val caseTy = TyUser(id = parentId, name = decl.name, args = targs)
-        val _ = noteValueUnionCtor(tbl, caseTy, span, false)
+        val _ = noteValueUnionCtor(tbl, caseTy, callNode, span, false)
         noteNestedCtorFlow(tbl, uc, decl.name, parentId, gnames, ftypes, targs, args, span, callNode)
         caseTy
       }

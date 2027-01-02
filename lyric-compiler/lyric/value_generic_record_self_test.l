@@ -193,6 +193,15 @@ test "a length given by a constant and nested arrays" {
   assertEqualInt(g.cells.length, 2, "outer length")
 }
 
+test "a construction in a function that names a constant array length" {
+  // The constant length is rewritten to a literal after the check; the
+  // construction must still be marked with its instance's length.
+  val a: array[Width, Int] = [1, 2, 3, 4]
+  val v = Ints(data = a)
+  assertEqualInt(v.sum(), 10, "sum")
+  assertEqualInt(v.size(), Width, "size")
+}
+
 test "== compares value instances element by element" {
   val a: array[2, Int] = [1, 2]
   val b: array[2, Int] = [1, 2]

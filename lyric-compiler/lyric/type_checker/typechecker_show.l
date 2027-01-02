@@ -82,8 +82,8 @@ func recordCharOperand(tbl: in SymbolTable, t: in Type, e: in Expr): Unit {
   if not isChar or spellsChar(e) {
     return
   }
-  if e.nodeId != 0 and not tbl.argConversionSites.containsKey(e.nodeId) {
-    tbl.argConversionSites.add(e.nodeId, ArgConversionSite(method = "toChar", startOffset = e.span.startPos.offset))
+  if not tbl.argConversionSites.containsKey(e.nodeId) {
+    recordArgConversionSite(tbl, e.nodeId, e.span, "toChar")
   }
 }
 
