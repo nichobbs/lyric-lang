@@ -295,3 +295,15 @@ test "an added clause that may shadow a field keeps only the in-callee check" {
     assertFalse(name.startsWith(implPrePrefix), name + " should not exist")
   }
 }
+
+test "a generic interface's entry is generic over the interface's and the method's type parameters" {
+  val f = expandOf(
+    "package P\n\npub interface I[T] {\n  func put[U](self: in Self, x: in T, y: in U, n: in Int): Int\n    requires: n > 0\n}\n"
+  )
+  val pre = funcNamed(f, ifacePreName("I", "put"))
+  match pre.generics {
+    case Some(g) -> assertEqualInt(g.params.count, 2, "the interface's parameter and the method's")
+    case None -> assertTrue(false, "the entry is generic")
+  }
+  assertEqualInt(pre.params.count, 5, "the parameters and the call site")
+}

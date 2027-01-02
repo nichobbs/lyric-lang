@@ -632,8 +632,8 @@ A call on an interface-typed value checks the interface's clauses only; an `impl
 callee-checked, since the caller cannot know the implementation.
 
 The interface entry is extended to `Self` parameters (typed as the interface) and bare sibling calls (rewritten
-to calls on the receiver), both implemented, and to generic interfaces and method type parameters (a generic
-entry), not yet implemented. Protected-type members stay callee-checked: a clause that reads protected state must
+to calls on the receiver), and to generic interfaces and method type parameters (a generic entry), all
+implemented. Protected-type members stay callee-checked: a clause that reads protected state must
 run under the lock and its barriers.
 
 Direct `impl` calls check both. The typed IR lowers such a call as a call through the interface on the converted
@@ -643,6 +643,11 @@ receiver when the interface is in the `impl`'s package (`rewriteIfaceCall`), and
 which a bare field name or sibling call is written through the receiver. Generic `impl`s, `impl`s from a built
 library, an `impl` for a record of another file and an added clause that may shadow a member's name stay
 callee-checked.
+
+A generic interface, or a method with type parameters, has a generic entry over the interface's parameters and then
+the method's, with both `where` clauses; the caller instantiates it with the interface's arguments and the method's.
+Interfaces with value parameters, and generic entries of built libraries, are not called. An interface's `where`
+clause is not applied when its method contracts are checked (#10707).
 
 ### 10.3 Static checks
 

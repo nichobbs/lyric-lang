@@ -1314,6 +1314,106 @@ EOF2
   done
 done
 
+# Generic interfaces and methods with type parameters get generic entries, through an interface value and on the
+# record (#10393, D1699).
+cat > "$work/caller/src/money/generic.l" <<'EOF2'
+package Money
+
+pub interface Holder[T] {
+  @pure
+  func count(self: in Self): Int
+
+  func put(self: in Self, x: in T, n: in Int): Int
+    requires: n < count()
+}
+
+pub interface Taker {
+  func take[U](self: in Self, x: in U, n: in Int): Int
+    requires: n > 0
+}
+
+pub record Crate {
+  pub size: Int
+}
+
+impl Holder[Int] for Crate {
+  @pure
+  func count(self: in Crate): Int {
+    self.size
+  }
+
+  func put(self: in Crate, x: in Int, n: in Int): Int {
+    x + n
+  }
+}
+
+impl Taker for Crate {
+  func take[U](self: in Crate, x: in U, n: in Int): Int {
+    n
+  }
+}
+EOF2
+putline=$(grep -n "requires: n < count()" "$work/caller/src/money/generic.l" | cut -d: -f1)
+takeline=$(grep -n "requires: n > 0" "$work/caller/src/money/generic.l" | cut -d: -f1)
+for probe in value generic-caller record method method-value; do
+  case $probe in
+    value) call='viaValue(c, 9)'; want="Money.Holder.put requires n < count(), declared at Money/generic.l:$putline"; at=7 ;;
+    generic-caller) call='viaGeneric(c, 1, 9)'; want="Money.Holder.put requires n < count(), declared at Money/generic.l:$putline"; at=11 ;;
+    record) call='c.put(1, 9)'; want="Money.Holder.put requires n < count(), declared at Money/generic.l:$putline"; at=22 ;;
+    method) call='c.take("a", 0)'; want="Money.Taker.take requires n > 0, declared at Money/generic.l:$takeline"; at=22 ;;
+    method-value) call='viaTaker(c)'; want="Money.Taker.take requires n > 0, declared at Money/generic.l:$takeline"; at=15 ;;
+  esac
+  cat > "$work/caller/src/app/app.l" <<EOF2
+package App
+
+import Std.Core
+import Money
+
+func viaValue(h: in Holder[Int], n: in Int): Int {
+  h.put(1, n)
+}
+
+func viaGeneric[T](h: in Holder[T], x: in T, n: in Int): Int {
+  h.put(x, n)
+}
+
+func viaTaker(t: in Taker): Int {
+  t.take("a", 0)
+}
+
+func main(): Int {
+  val c = Crate(size = 5)
+  println("ran \${viaValue(c, 1)} \${viaGeneric(c, 1, 2)} \${c.put(1, 3)} \${c.take("a", 4)}")
+
+  println("bad \${$call}")
+  return 0
+}
+EOF2
+  for target in "${targets[@]}"; do
+    rm -rf "$work/caller/bin"
+    if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+      echo "::error::generic $probe caller-check build failed on --target $target" >&2
+      cat "$work/build.log" >&2
+      fail=1
+      continue
+    fi
+    set +e
+    case "$target" in
+      dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+      jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+      native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+    esac
+    status=$?
+    set -e
+    if [[ $status -eq 0 ]] || ! grep -qx "ran 2 3 4 4" "$work/run.log" ||
+      ! grep -qF "PreconditionViolated: $want (called at App/app.l:$at:" "$work/run.log"; then
+      echo "::error::generic $probe caller check on --target $target: expected '$want' at line $at (exit $status)" >&2
+      cat "$work/run.log" >&2
+      fail=1
+    fi
+  done
+done
+
 # The same across a path dependency: a built library on dotnet, read from its interface; compiled from source into the
 # consumer on JVM and native (native also as separately compiled objects, where the entry points must be exported).
 mkdir -p "$work/caller-dep/lib/src" "$work/caller-dep/app/src"

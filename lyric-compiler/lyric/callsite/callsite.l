@@ -360,21 +360,93 @@ func selfCall(e: in Expr, members: in List[String], params: in List[Param]): Exp
   }
 }
 
+// The type parameters of a generic entry: the interface's, then the method's. `None` when there is a value parameter.
+func entryGenerics(
+  iface: in Option[GenericParams], method: in Option[GenericParams], span: in Span
+): Option[List[GenericParam]] {
+  val res: List[GenericParam] = newList()
+  for g in [iface, method] {
+    match g {
+      case Some(gs) -> {
+        for p in gs.params {
+          match p {
+            case GPType(_, _) -> res.add(p)
+            case GPValue(_, _, _) -> return None
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  Some(value = res)
+}
+
+// The `where` clause of a generic entry: the interface's bounds and the method's.
+func entryWhere(iface: in Option[WhereClause], method: in Option[WhereClause]): Option[WhereClause] {
+  match iface {
+    case Some(i) -> match method {
+      case Some(m) -> {
+        val bounds: List[WhereBound] = newList()
+        for b in i.bounds {
+          bounds.add(b)
+        }
+        for b in m.bounds {
+          bounds.add(b)
+        }
+        Some(value = i.copy(bounds = bounds))
+      }
+      case None -> iface
+    }
+    case None -> method
+  }
+}
+
+// The type of the interface `decl` over its own type parameters.
+func ifaceSelfType(decl: in InterfaceDecl, span: in Span): TypeExpr {
+  val segs: List[String] = newList()
+  segs.add(decl.name)
+  val head = ModulePath(segments = segs, span = span)
+  val args: List[TypeArg] = newList()
+  match decl.generics {
+    case Some(gs) -> {
+      for p in gs.params {
+        match p {
+          case GPType(name, sp) -> {
+            val argSegs: List[String] = newList()
+            argSegs.add(name)
+            args.add(TAType(ty = TypeExpr(kind = TRef(path = ModulePath(segments = argSegs, span = sp)), span = sp)))
+          }
+          case GPValue(_, _, _) -> ()
+        }
+      }
+    }
+    case None -> ()
+  }
+  if args.count == 0 {
+    TypeExpr(kind = TRef(path = head), span = span)
+  } else {
+    TypeExpr(kind = TGenericApp(head = head, args = args), span = span)
+  }
+}
+
 // The precondition entry of the signature `sig` of the interface `iface`, or `None` when it cannot be written as a
-// function over the interface value (type parameters, or a sibling call a local binding might shadow).
+// function over the interface value (value parameters, or a sibling call a local binding might shadow). A generic
+// interface or method gets a generic entry over both their type parameters (D1699).
 func ifacePreDecl(
-  iface: in String, sig: in FunctionSig, members: in List[String], pureMembers: in List[String]
+  iface: in InterfaceDecl, sig: in FunctionSig, members: in List[String], pureMembers: in List[String]
 ): Option[FunctionDecl] {
-  if isSome(sig.generics) or sig.params.count == 0 or sig.params[0].name != "self" {
+  if sig.params.count == 0 or sig.params[0].name != "self" {
     return None
+  }
+  val generics = match entryGenerics(iface.generics, sig.generics, sig.span) {
+    case Some(g) -> g
+    case None -> return None
   }
   val params: List[Param] = newList()
   var i = 0
   while i < sig.params.count {
     val p = sig.params[i]
-    val segs: List[String] = newList()
-    segs.add(iface)
-    val ifaceTy = TypeExpr(kind = TRef(path = ModulePath(segments = segs, span = p.ty.span)), span = p.ty.span)
+    val ifaceTy = ifaceSelfType(iface, p.ty.span)
     if i == 0 {
       params.add(p.copy(name = ifaceSelf, ty = ifaceTy, mode = PMIn, modeExplicit = false))
     } else {
@@ -409,23 +481,24 @@ func ifacePreDecl(
     visibility = None,
     isAsync = false,
     name = sig.name,
-    generics = None,
+    generics = if generics.count == 0 {
+      None
+    } else {
+      Some(value = GenericParams(params = generics, span = sig.span, legacyPrefixForm = false))
+    },
     params = params,
     ret = None,
-    whereClause = None,
+    whereClause = entryWhere(iface.whereClause, sig.whereClause),
     contracts = clauses,
     body = None,
     span = sig.span
   )
-  Some(value = preDecl(decl).copy(name = ifacePreName(iface, sig.name)))
+  Some(value = preDecl(decl).copy(name = ifacePreName(iface.name, sig.name)))
 }
 
 // The precondition entries of the methods of the interface `decl`.
 func ifacePreDecls(decl: in InterfaceDecl): List[FunctionDecl] {
   val res: List[FunctionDecl] = newList()
-  if isSome(decl.generics) {
-    return res
-  }
   val names: List[String] = newList()
   val pure: List[String] = newList()
   for m in decl.members {
@@ -456,7 +529,7 @@ func ifacePreDecls(decl: in InterfaceDecl): List[FunctionDecl] {
       case IMAssoc(_) -> None
     }
     match sig {
-      case Some(s) -> match ifacePreDecl(decl.name, s, names, pure) { case Some(d) -> res.add(d); case None -> () }
+      case Some(s) -> match ifacePreDecl(decl, s, names, pure) { case Some(d) -> res.add(d); case None -> () }
       case None -> ()
     }
   }
