@@ -27,6 +27,7 @@ output_assembly = "Lyric.Stdlib.dll"
 [project.packages]
 # Tier 0 — base layer; no intra-stdlib imports beyond Std.Core.
 "Std.Core"             = "std/core.l"
+"Std.SourceLoc"        = "std/source_loc.l"
 "Std.Errors"           = "std/errors.l"
 # Kernel boundary for Std.String's StringBuilder and indexOfFrom (#7257).
 "Std.StringHost"       = "std/_kernel/string_host.l"

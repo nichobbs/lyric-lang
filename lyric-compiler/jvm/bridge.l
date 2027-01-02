@@ -157,7 +157,7 @@ pub func compileToJar(
 // links but then faults at runtime — the callee's bytecode is absent.
 // `compileToJarBundled` closes that gap: it compiles the user package plus the
 // transitive closure of its stdlib imports into a single runnable JAR, and
-// builds one cross-package call registry (JvmFuncSig) so every call site
+// reads the signatures of the whole build from the typed IR so every call site
 // resolves its callee's host class + descriptor regardless of declaring package.
 //
 // Each package is lowered with its *own* constant pool.  Every package that
@@ -696,22 +696,6 @@ func arrayTypedOrSelf(originals: in Map[String, SourceFile], f: in SourceFile): 
   }
 }
 
-// Drops the signatures of the package whose class is `owner` from `registry`: one
-// whose code generation failed (and is skipped as unreached) has no class for a
-// later package's call to link against (#6766).
-func removeSigsOfPackage(registry: in Map[String, JvmFuncSig], owner: in String): Unit {
-  val doomed: List[String] = newList()
-  for k in mapKeys(registry) {
-    match mapGet(registry, k) {
-      case Some(sig) -> if sig.owner == owner or Str.startsWith(sig.owner, owner + "/") { doomed.add(k) }
-      case None -> ()
-    }
-  }
-  for k in doomed {
-    registry.remove(k)
-  }
-}
-
 // Reports the signatures that could not be read from the typed IR; true when there was one.  Reported after code
 // generation, so a function whose body does not build is reported by the diagnostic that says why.
 func reportJvmSigErrors(sink: in DiagSink, headers: in JvmHeaders): Bool {
@@ -725,57 +709,6 @@ func reportJvmSigErrors(sink: in DiagSink, headers: in JvmHeaders): Bool {
 record JvmRestoredSigs {
   pkgName: String
   decls: IfTypeDecls
-}
-
-/// The cross-package call registry code generation links through, with the signatures of the typed IR (`headers`).
-/// Each file is registered as parsed, the entry file and the bundled packages in turn (the first registration of a key
-/// wins): the user's, each stdlib and project file, the restored packages.  Then each compiled file as the middle end
-/// left it adds what it synthesised (derived, woven and per-value names), and the impls whose interface another file
-/// declares are filled in.  A package the build does not compile has no typed IR; nothing calls it, so its signatures
-/// stay placeholders.
-func typedJvmRegistry(
-  userOriginal: in SourceFile,
-  userFile: in SourceFile,
-  mids: in List[BundledMid],
-  toBundle: in List[SourceFile],
-  stdlibFiles: in List[SourceFile],
-  restored: in List[LoadedArtifact],
-  headers: in JvmHeaders,
-): Map[String, JvmFuncSig] {
-  val compiled: Map[String, Bool] = newMap()
-  for m in mids {
-    compiled.add(dottedPath(toBundle[m.index].packageDecl.path), true)
-  }
-  val registry: Map[String, JvmFuncSig] = newMap()
-  val files: List[SourceFile] = newList()
-  val typed: List[Option[JvmHeaders]] = newList()
-  files.add(userOriginal)
-  typed.add(Some(value = headers))
-  for sf in stdlibFiles {
-    files.add(sf)
-    typed.add(if compiled.containsKey(dottedPath(sf.packageDecl.path)) { Some(value = headers) } else { None })
-  }
-  for art in restored {
-    files.add(art.source)
-    typed.add(Some(value = headers))
-  }
-  files.add(userFile)
-  typed.add(Some(value = headers))
-  for m in mids {
-    files.add(m.file)
-    typed.add(Some(value = headers))
-  }
-  var i = 0
-  while i < files.count {
-    collectFileSigs(files[i], registry, typed[i])
-    i = i + 1
-  }
-  var j = 0
-  while j < files.count {
-    registerHeadOnlyImplsJvm(files[j], registry, typed[j])
-    j = j + 1
-  }
-  registry
 }
 
 // The fatal report for a bundled package the program calls whose compilation
@@ -813,9 +746,8 @@ func builtClassNameExists(acc: in List[BuiltClass], name: in String): Bool {
 }
 
 // Snapshot the keys currently in `m`, as a `Map[String, Bool]` set — pairs
-// with `rollbackNewKeys` below to undo whatever a package's signature
-// registration contributes to a bundle-wide registry (`registry` / `caseReg`
-// / `caseReg`) when its subsequent codegen panics and is J003-skipped
+// with `rollbackNewKeys` below to undo whatever a package's layout
+// registration contributes to the bundle-wide `caseReg` when its subsequent codegen panics and is J003-skipped
 // (#6766).
 func snapshotKeySet[V](m: in Map[String, V]): Map[String, Bool] {
   val keys: Map[String, Bool] = newMap()
@@ -827,8 +759,8 @@ func snapshotKeySet[V](m: in Map[String, V]): Map[String, Bool] {
 
 // Remove every key from `m` that is absent from `before` (a `snapshotKeySet`
 // taken earlier) — i.e. undo every addition made to `m` since the snapshot.
-// Used to roll back the bundle-wide registry/caseReg entries a
-// package's signature registration contributed when its codegen
+// Used to roll back the bundle-wide caseReg entries a
+// package's layout registration contributed when its codegen
 // subsequently panics and the package is skipped as unreached (J003):
 // without this, the entries survive and a LATER bundled package's
 // lookup could still resolve a call into a class
@@ -1058,12 +990,6 @@ func jvmBundleTirUnits(
   for info in mono.instances {
     origins.add(info.inst.id, info.origin.id)
   }
-  val ifaceMethodInsts: Map[Int, Bool] = newMap()
-  for row in mono.implMethodInsts {
-    if not ifaceMethodInsts.containsKey(row.fn.id) {
-      ifaceMethodInsts.add(row.fn.id, true)
-    }
-  }
   val typeInsts = if hasInstances { typeInstancesOf(interner, mono, erased, own) } else { newList() }
   recordInstanceLinkage(interner, mono, erased, hasInstances, typeInsts)
   val instanceKeys: List[String] = newList()
@@ -1105,7 +1031,6 @@ func jvmBundleTirUnits(
       erased[i].pkg.name,
       TirLower.TirUnitInput(
         origins = origins,
-        ifaceMethodInsts = ifaceMethodInsts,
         pkg = unit.pkg,
         names = unitNames,
         census = census,
@@ -1317,7 +1242,6 @@ func tirUnitOf(units: in Map[String, TirLower.TirUnitInput], name: in String): L
 
 func codegenPackageInto(
   file: in SourceFile,
-  registry: in Map[String, JvmFuncSig],
   caseReg: in Map[String, List[JvmCaseField]],
   autoFfi: in AutoFfiCtx,
   acc: in List[BuiltClass],
@@ -1330,7 +1254,7 @@ func codegenPackageInto(
   // `file` here already has its `alias X = ...` references resolved — see
   // `runMiddleEnd`'s #6404 comment; every caller of `codegenPackageInto`
   // passes `runMiddleEnd`'s result straight through.
-  val pkg = codegenPackageWithSigs(file, registry, caseReg, autoFfi, headers, unsafeFieldLockNames, tir)
+  val pkg = codegenPackageWithSigs(file, caseReg, autoFfi, headers, unsafeFieldLockNames, tir)
   val pool = poolNew()
   val classFiles = lowerPackage(pkg, pool)
   // The shared `Lyric/Lyric$Lambda` functional interface (#5388/#5251,
@@ -2071,7 +1995,7 @@ func jvmProjectFrontEnd(
   // package's public types as entirely unknown (`error[T0014] unknown
   // qualified type 'Web.Request'`), even though every OTHER project package
   // resolves fine and the single-file bundled JVM build (which folds the
-  // whole transitive import closure into one flat registry, entry package
+  // whole transitive import closure into one flat unit, entry package
   // included) handles the identical cycle correctly. `--target dotnet` was
   // unaffected: `Msil.Bridge`'s `perPackageImportedPackages` walks each
   // package's own transitive in-bundle closure from a full `inBundleItems`
@@ -2130,7 +2054,7 @@ func jvmProjectFrontEnd(
       return None
     }
     //
-    // The alias rewrite must run here — before registry collection, the
+    // The alias rewrite must run here — before signature collection, the
     // call-graph walk, and codegen all consume the file — so that a
     // stdlib package calling its kernel through an aliased import
     // (`import Std.CharHost as Host` → `Host.hostIsLetter(c)`) resolves
@@ -2662,7 +2586,7 @@ func visitProjectDependencies(
 /// bookkeeping is needed the way MSIL's `genericTypeArity` /
 /// `genericCtorParams` / `fieldSigBytes` / `fieldVarIndices` maps require.
 ///
-/// Critically, a restored artifact's file is registered into `registry` /
+/// Critically, a restored artifact's file is registered into
 /// `caseReg` but is deliberately NEVER added to
 /// `stdlibFiles` / `stdlibByPkg` / `toBundle`: its bytecode already exists in
 /// the producer JAR, so codegen must never re-emit (and thus duplicate) it —
@@ -3000,7 +2924,7 @@ pub func compileProjectToJarBundledWithRestored(
   // Bundled packages pass `reportTcAdvisories = false`: their advisory
   // type-check noise is suppressed, and real errors still surface.
   // The middle end of every bundled package runs before any code is generated, so the TIR of the whole bundle can be built
-  // over one interner (D990).  Signature registration and code generation, which depend on the signature registry, follow
+  // over one interner (D990).  Code generation follows
   // in a second loop.  A panic in the middle end of a package the program does not own is judged after the loop, when the
   // TIR says whether the program calls it.
   val mids: List[BundledMid] = newList()
@@ -3186,8 +3110,6 @@ pub func compileProjectToJarBundledWithRestored(
     }
   }
   registerJvmTypeLayouts(headers, caseReg)
-  // The registry code generation links through, its signatures read from the typed IR.
-  val typedRegistry = typedJvmRegistry(userFile, uf, mids, toBundle, stdlibFiles, projArtifacts, headers)
 
   // The user package first (its codegen failing is always fatal).
   // The per-value classes of a protected type (`Ring__V3`, #8149) exist only after the middle end.
@@ -3195,7 +3117,6 @@ pub func compileProjectToJarBundledWithRestored(
   val userFileName = match mapGet(pkgPathByName, dottedPath(uf.packageDecl.path)) { case Some(p) -> p; case None -> "" }
   codegenPackageInto(
     uf,
-    typedRegistry,
     caseReg,
     autoFfi,
     allClasses,
@@ -3232,7 +3153,6 @@ pub func compileProjectToJarBundledWithRestored(
       val bundledFileName = match mapGet(pkgPathByName, pkgName) { case Some(p) -> p; case None -> "" }
       codegenPackageInto(
         ff,
-        typedRegistry,
         caseReg,
         autoFfi,
         allClasses,
@@ -3255,13 +3175,12 @@ pub func compileProjectToJarBundledWithRestored(
         // panic's own message) so the J003 note below names exactly what was
         // dropped and why instead of an anonymous count.
         //
-        // Roll back whatever this package's signature registration
-        // contributed to the bundle-wide registry/caseReg before it
+        // Roll back whatever this package's layout registration
+        // contributed to the bundle-wide caseReg before it
         // panicked — otherwise a LATER bundled package could still resolve a
-        // bare call into a class that was never written to the JAR, since
+        // layout of a class that was never written to the JAR, since
         // those registrations happened unconditionally above regardless of
         // whether codegen itself then succeeded (#6766).
-        removeSigsOfPackage(typedRegistry, pkgJvmOwner(f.packageDecl.path))
         rollbackNewKeys(caseReg, caseRegBefore)
         skippedCount = skippedCount + 1
         skippedNames.add(pkgName + " (" + b.message + ")")

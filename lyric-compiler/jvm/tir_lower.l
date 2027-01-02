@@ -86,8 +86,10 @@ pub record TirLookups {
   function: (Int) -> Option[TirCallee]
   /// A restored package's `func Type.name` by the DefPath key its interface declares it under (D1492).
   memberKeyFunction: (String) -> Option[TirCallee]
-  /// An instance method by `<jvm class>#<method>`, the code generator's key for it.
-  method: (String) -> Option[TirCallee]
+  /// An instance method called through a symbol, by that symbol's id, the JVM class, the method's name and its number
+  /// of arguments besides the receiver.  The symbol is the member's own declaration; the rest finds the member a call
+  /// names by no declaration of the build.
+  method: (Int, String, String, Int) -> Option[TirCallee]
   layout: (String) -> Option[List[TirField]]
   isOpaque: (String) -> Bool
   /// The JVM type of a module-level `val` of the unit's package, by its bare name (a `getstatic` of the package class).
@@ -118,7 +120,7 @@ pub func noTirLookups(): TirLookups {
   TirLookups(
     function = { sym: Int -> None },
     memberKeyFunction = { key: String -> None },
-    method = { k: String -> None },
+    method = { sym: Int, cls: String, name: String, argc: Int -> None },
     layout = { k: String -> None },
     isOpaque = { k: String -> false },
     global = { k: String -> None },
@@ -157,10 +159,6 @@ pub record TirLowerEnv {
   checkedArith: Bool
   cases: Map[Int, List[SymbolId]]
   lookups: TirLookups
-  /// `Pkg::Owner::name` of each method name that two members of the unit share (a type-body method and an `impl`
-  /// member, or the members of two `impl`s): the code generator's `<class>#<method>` registry keeps one signature for
-  /// the name, so a call of it is not linked from TIR.
-  dupMethods: Map[String, Bool] = newMap()
   /// The async generator functions of the unit, by symbol id: a call of one has the element's type in the TIR, not the
   /// generator's, so it stays on the AST path.
   generators: Map[Int, Bool] = newMap()
@@ -179,11 +177,10 @@ pub record TirLowerEnv {
   /// copy of one is emitted, the generic's own wrapper (one erased method) serves every instance (`hostInstanceCallee`).
   hostInstances: Map[Int, Bool] = newMap()
   /// The names of the functions the unit's TIR declares: a function of the unit that is not among them has no TIR declaration (a C
-  /// function bound with `extern func`), and the code generator's registry knows it by name.
+  /// function bound with `extern func`).
   declared: Map[String, Bool] = newMap()
   /// The functions of the unit that share a name: `name` for each name two declare, `name/<parameter count>` for each pair of the
-  /// same count.  The registry keeps one signature per name and one per `name@<count>`, so an overload is linked by its count unless
-  /// another has the same.
+  /// same count.
   overloadedFns: Map[String, Bool] = newMap()
   /// While the initialisers of a wire are lowered (empty or one entry): the wire's class.  A lambda made in one is a class of the wire's own
   /// runtime package (`<wire class>$TirLam$<n>`), so it reads another binding's package-private field with `getstatic` when it runs (D1444).
@@ -272,9 +269,6 @@ pub record TirUnitInput {
   layoutPolicy: Bool = false
   /// The generic each instance was made from, by the instance's symbol id.
   origins: Map[Int, Int] = newMap()
-  /// The instances of `impl` methods with type parameters of their own that `Tir.Mono` made for calls through an
-  /// interface, by symbol id.
-  ifaceMethodInsts: Map[Int, Bool] = newMap()
 }
 
 /// A record type `Tir.Mono` made at a layout-divergent argument (`App::Box[uint]`, D1525): its entry, its instance key and the unit
@@ -567,8 +561,7 @@ pub func dottedOfJvmPath(path: in String): String {
 }
 
 /// The callable symbols of the unit's package: each top-level function that no other of the same name overloads,
-/// looked up as `<jvm package path>/<name>` through `lookup`, which answers from the code generator's signature
-/// registry.
+/// looked up through `lookups`, which answers from the signatures of the build's declarations.
 pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in TirLookups): TirLowerEnv {
   val unitPkg = dottedOfJvmPath(pkgPath)
   // A name the unit's own package declares is not made ambiguous by another package's instance of the same name.
@@ -628,60 +621,6 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
   val entries: Map[Int, TSymEntry] = newMap()
   for en in unit.pkg.symbols {
     entries.add(en.sym.id, en)
-  }
-  val dup: Map[String, Bool] = newMap()
-  val seen: Map[String, Bool] = newMap()
-  // A generic member stays one erased method, and the instances `Tir.Mono` made of it for a call through an interface
-  // (`Label::$impl[Int](Echo)::id(Label,V)`) read as members of the same name: they are that method, not overloads of it.
-  val genericMemberNames: Map[String, Bool] = newMap()
-  val instanceIds: Map[Int, Bool] = newMap()
-  for f in unit.pkg.funcs {
-    match mapGet(unit.names, f.sym.id) {
-      case Some(k) -> match tirMethodKey(k) {
-        case Some(m) -> if f.typeParams.count > 0 {
-          genericMemberNames.add(m.pkg + "::" + m.owner + "::" + m.name + "/" + toString(m.arity), true)
-        }
-        case None -> ()
-      }
-      case None -> ()
-    }
-  }
-  for f in unit.pkg.funcs {
-    match mapGet(unit.names, f.sym.id) {
-      case Some(k) -> match tirMethodKey(k) {
-        case Some(m) -> if f.typeParams.count == 0 and genericMemberNames.containsKey(m.pkg + "::" + m.owner + "::" + m.name + "/" + toString(m.arity)) {
-          instanceIds.add(f.sym.id, true)
-        }
-        case None -> ()
-      }
-      case None -> ()
-    }
-  }
-  for id in mapKeys(unit.names) {
-    // `ifaceMethodInsts` covers a member with type parameters of its own that another package's unit declares.
-    if instanceIds.containsKey(id) or unit.ifaceMethodInsts.containsKey(id) {
-      continue
-    }
-    match mapGet(unit.names, id) {
-      case Some(k) -> match tirMethodKey(k) {
-        case Some(m) -> {
-          val mk = m.pkg + "::" + m.owner + "::" + m.name
-          if seen.containsKey(mk) {
-            dup.add(mk, true)
-          } else {
-            seen.add(mk, true)
-          }
-          val ak = mk + "/" + toString(m.arity)
-          if seen.containsKey(ak) {
-            dup.add(ak, true)
-          } else {
-            seen.add(ak, true)
-          }
-        }
-        case None -> ()
-      }
-      case None -> ()
-    }
   }
   val typeInstClass: Map[Int, String] = newMap()
   val typeInstHome: Map[Int, String] = newMap()
@@ -767,7 +706,6 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     checkedArith = unit.checkedArith,
     cases = unionCasesOf(unit),
     lookups = instLookups,
-    dupMethods = dup,
     overloadedFns = overloadedFns,
     generators = generatorsOf(unit),
     rangeSubjects = unit.rangeSubjects,
@@ -6885,36 +6823,10 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
       case None -> match tirMethodKey(key) {
         case None -> None
         case Some(m) -> {
-          val mk = m.pkg + "::" + m.owner + "::" + m.name
-          // Overloads of one name differing in parameter count are registered once per count (`Owner#name/<count>`); two of the
-          // same count cannot be told apart by the key.
-          val overloaded = c.env.dupMethods.containsKey(mk)
-          if overloaded and c.env.dupMethods.containsKey(mk + "/" + toString(m.arity)) {
-            None
-          } else {
-            val at = dottedToPath(m.pkg) + "/" + m.owner + "#" + m.name
-            val first = c.env.lookups.method(if overloaded { at + "/" + toString(m.arity - 1) } else { at })
-            match first {
-              case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
-              case None -> ()
-            }
-            // A method of another package overloaded by parameter count: the unit that calls it does not know the package's names (`dupMethods`
-            // is its own), but the registry holds each overload under `Owner#name/<count>` (D1261), so the one with the call's count is found.
-            if not overloaded {
-              match c.env.lookups.method(at + "/" + toString(m.arity - 1)) {
-                case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
-                case None -> ()
-              }
-            }
-            // The member of an `impl` of a host interface is written without a `self` parameter (the interface is not Lyric's),
-            // so its key counts the declared parameters only and the registry's `/<count>` is the key's own count (D1301).
-            if overloaded and m.isImpl {
-              match c.env.lookups.method(at + "/" + toString(m.arity)) {
-                case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
-                case None -> ()
-              }
-            }
-            None
+          val cls = dottedToPath(m.pkg) + "/" + m.owner
+          match c.env.lookups.method(sym.id, cls, m.name, argCount - 1) {
+            case Some(cl) -> if cl.params.count + 1 == argCount { Some(value = cl) } else { None }
+            case None -> None
           }
         }
       }
@@ -8707,8 +8619,7 @@ func adaptCallResult(c: in LCtx, e: in TExpr, ret: in JvmType): Unit {
   }
 }
 
-/// `recv.m(args)` through the interface `iface`: `invokeinterface` against the interface's method, from the code
-/// generator's `<interface class>#<method>` registry.
+/// `recv.m(args)` through the interface `iface`: `invokeinterface` against the interface's method.
 func lowerInterfaceCall(
   c: in LCtx,
   e: in TExpr,
@@ -8738,13 +8649,7 @@ func lowerInterfaceCall(
       return
     }
   }
-  val dupKey = m.pkg + "::" + m.owner + "::" + m.name
-  val overloaded = c.env.dupMethods.containsKey(dupKey)
-  if overloaded and c.env.dupMethods.containsKey(dupKey + "/" + toString(m.arity)) {
-    fail(c, "an overloaded interface method")
-    return
-  }
-  val cl = match c.env.lookups.method(cls + "#" + m.name + (if overloaded { "/" + toString(m.arity - 1) } else { "" })) {
+  val cl = match c.env.lookups.method(method.id, cls, m.name, args.count - 1) {
     case Some(cl) -> cl
     case None -> {
       fail(c, "an interface method the code generator does not know: " + cls + "#" + m.name)
@@ -9155,6 +9060,11 @@ func lowerGlobalRead(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in Lis
   match mapGet(c.env.entries, sym.id) {
     case Some(en) -> match en.kind { case TSkFunc -> { lowerFnRef(c, e, sym); return }; case _ -> () }
     case None -> ()
+  }
+  // `()` needs no storage: a read of a `Unit` module value pushes nothing, as the literal does (#10670).
+  match e.ty {
+    case TPrim(k) -> if k == TPUnit { return }
+    case _ -> ()
   }
   // A function of another package of the bundle, used as a value (`ListLogic.update`), has no function entry in this unit; its key has a
   // parameter list and a val's has not, and a call of it is linked the same way (D1257).
@@ -13885,7 +13795,7 @@ pub func tirTypeInstances(
                 var slotParams = rest
                 var slotRet = lf.ret
                 var slotOk = true
-                match env.lookups.method(ifaceCls + "#" + mn.name) {
+                match env.lookups.method(-1, ifaceCls, mn.name, lf.params.count - 1) {
                   case Some(cl) -> if im.ifaceArgs.count > 0 {
                     slotParams = cl.params
                     slotRet = cl.ret

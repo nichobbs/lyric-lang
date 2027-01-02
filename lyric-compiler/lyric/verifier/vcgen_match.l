@@ -89,7 +89,8 @@ func buildMatchIte(
       )
     }
     case Some(cond) -> {
-      val isUnconditional = isTrueT(cond) or monadArmsComplete(env, scrutInfo.sort, arms, idx) or caseArmsComplete(env, scrutInfo.sort, arms, idx)
+      val isUnconditional = isTrueT(cond) or monadArmsComplete(env, scrutInfo.sort, arms, idx) or
+        caseArmsComplete(env, scrutInfo.sort, arms, idx)
       // Extend env with pattern bindings.
       val bindings = patternBindings(env, arm.pattern, scrutTerm)
       var armEnv = env
@@ -97,11 +98,10 @@ func buildMatchIte(
       while bi < bindings.count {
         val bname = bindings[bi].bindName
         val bterm = bindings[bi].bindTerm
-        // Every binding a supported pattern makes is the scrutinee itself.
-        val info = if smtRenderSort(sortOf(bterm)) == smtRenderSort(scrutInfo.sort) {
-          SortInfo(sort = sortOf(bterm), range = scrutInfo.range, intBits = scrutInfo.intBits)
-        } else {
-          SortInfo(sort = sortOf(bterm), range = RBKNone)
+        val info = bindingSortInfo(env, bterm, scrutInfo)
+        // A payload is a value of its declared type whenever its pattern matched.
+        if smtRenderSort(sortOf(bterm)) != smtRenderSort(scrutInfo.sort) {
+          appendTermList(assumedOut, guardTerms(mkAnd(termsWith(reach, termList1(cond))), valueFactsForTerm(bterm, info)))
         }
         armEnv = envSetMutable(envBindTerm(bname, bterm, info, armEnv), bname, false)
         bi = bi + 1
@@ -159,6 +159,21 @@ func buildMatchIte(
         TIte(cond = armMatches, thenT = armTerm, elseT = restTerm)
       }
     }
+  }
+}
+
+// What the proof knows of the type of the value a pattern binds to `bterm`: the scrutinee's own type for a
+// binding of the whole scrutinee, a case payload's declared type for one of a case's fields, else only its sort.
+func bindingSortInfo(env: in VEnv, bterm: in Term, scrutInfo: in SortInfo): SortInfo {
+  if smtRenderSort(sortOf(bterm)) == smtRenderSort(scrutInfo.sort) {
+    return SortInfo(sort = sortOf(bterm), range = scrutInfo.range, intBits = scrutInfo.intBits)
+  }
+  match bterm {
+    case TApp(name, _, _) -> match mapGet(env.fieldInfos, name) {
+      case Some(info) -> info.copy(sort = sortOf(bterm))
+      case None -> SortInfo(sort = sortOf(bterm), range = RBKNone)
+    }
+    case _ -> SortInfo(sort = sortOf(bterm), range = RBKNone)
   }
 }
 
@@ -422,9 +437,7 @@ func casePatternCond(env: in VEnv, ctor: in DatatypeCtor, args: in List[Pattern]
   var i = 0
   while i < args.count {
     match matchCondKind(env, ctor.fields[i].sort, args[i].kind, casePayloadValue(ctor, i, subject)) {
-      case Some(c) -> if not isTrueT(c) {
-        conds.add(c)
-      }
+      case Some(c) -> if not isTrueT(c) { conds.add(c) }
       case None -> return None
     }
     i = i + 1

@@ -21,7 +21,7 @@ pub func pipeLowerDeclConversions(file: in SourceFile, sym: in SymbolTable): Sou
   if sym.argConversionSites.count == 0 {
     return file
   }
-  val pending: Map[String, ArgConversionSite] = newMap()
+  val pending: Map[Int, ArgConversionSite] = newMap()
   for k in mapKeys(sym.argConversionSites) {
     match mapGet(sym.argConversionSites, k) {
       case Some(site) -> pending.add(k, site)
@@ -37,12 +37,12 @@ pub func pipeLowerDeclConversions(file: in SourceFile, sym: in SymbolTable): Sou
 
 // A site is taken once: a synthesised expression can share its source
 // expression's span.
-func declConversion(pending: in Map[String, ArgConversionSite], e: in Expr): Expr {
+func declConversion(pending: in Map[Int, ArgConversionSite], e: in Expr): Expr {
   mapExpr(e, { x: Expr -> declConversionAt(pending, x) })
 }
 
-func declConversionAt(pending: in Map[String, ArgConversionSite], e: in Expr): Expr {
-  val key = recordCopySiteKey(e.span)
+func declConversionAt(pending: in Map[Int, ArgConversionSite], e: in Expr): Expr {
+  val key = e.nodeId
   match mapGet(pending, key) {
     case None -> e
     case Some(conv) -> {
@@ -123,7 +123,7 @@ func intSuffixSpelling(sfx: in IntSuffix): String {
   }
 }
 
-func declParamConversions(pending: in Map[String, ArgConversionSite], params: in List[Param]): List[Param] {
+func declParamConversions(pending: in Map[Int, ArgConversionSite], params: in List[Param]): List[Param] {
   val rewritten: List[Param] = newList()
   for p in params {
     match p.dflt {
@@ -134,22 +134,22 @@ func declParamConversions(pending: in Map[String, ArgConversionSite], params: in
   rewritten
 }
 
-func declOptConversion(pending: in Map[String, ArgConversionSite], d: in Option[Expr]): Option[Expr] {
+func declOptConversion(pending: in Map[Int, ArgConversionSite], d: in Option[Expr]): Option[Expr] {
   match d {
     case Some(e) -> Some(value = declConversion(pending, e))
     case None -> None
   }
 }
 
-func declFieldConversion(pending: in Map[String, ArgConversionSite], fd: in FieldDecl): FieldDecl {
+func declFieldConversion(pending: in Map[Int, ArgConversionSite], fd: in FieldDecl): FieldDecl {
   fd.copy(dflt = declOptConversion(pending, fd.dflt))
 }
 
-func declFunctionConversions(pending: in Map[String, ArgConversionSite], fn: in FunctionDecl): FunctionDecl {
+func declFunctionConversions(pending: in Map[Int, ArgConversionSite], fn: in FunctionDecl): FunctionDecl {
   fn.copy(params = declParamConversions(pending, fn.params))
 }
 
-func declRecordConversions(pending: in Map[String, ArgConversionSite], decl: in RecordDecl): RecordDecl {
+func declRecordConversions(pending: in Map[Int, ArgConversionSite], decl: in RecordDecl): RecordDecl {
   val members: List[RecordMember] = newList()
   for m in decl.members {
     match m {
@@ -161,7 +161,7 @@ func declRecordConversions(pending: in Map[String, ArgConversionSite], decl: in 
   decl.copy(members = members)
 }
 
-func declConversionsInKind(pending: in Map[String, ArgConversionSite], kind: in ItemKind): ItemKind {
+func declConversionsInKind(pending: in Map[Int, ArgConversionSite], kind: in ItemKind): ItemKind {
   match kind {
     case IConst(decl) -> IConst(decl = decl.copy(init = declConversion(pending, decl.init)))
     case IVal(decl) -> IVal(decl = decl.copy(init = declConversion(pending, decl.init)))

@@ -24,28 +24,6 @@ import Jvm.AutoFfi
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. Per-function codegen context.
-// ─────────────────────────────────────────────────────────────────────────────
-// A method's call signature, keyed `<class>#<method>` in the registry `Jvm.Codegen.collectFileSigs` builds from every
-// package: a method call must lower to the declaring class's exact descriptor.  A free function is linked by symbol
-// from the typed IR instead (`jvmFnCall`).
-// ─────────────────────────────────────────────────────────────────────────────
-pub record JvmFuncSig {
-  owner: String          // JVM internal host-class name, e.g. "Std/Testing"
-  params: List[JvmType]   // declared parameter types, in order
-  ret: JvmType         // declared return type (JVoid for Unit)
-  // True when `owner` is a JVM interface (a Lyric `interface` item), so the
-  // call site must emit `invokeinterface` — `invokevirtual` against an
-  // interface owner fails class-load verification ("Found interface X, but
-  // class was expected", #3687).  No default: a cross-package defaulted
-  // construction miscompiles under the current MSIL emitter, so every
-  // construction site passes it explicitly.
-  isIface: Bool
-  // The EXACT classfile method name a call site must `invokevirtual`/`invokeinterface` to reach this method (#7501).
-  // Set at registration, by the code that mints the emitted method, and never recomputed at a call site.  No default per
-  // the JVM-codegen no-defaulted-field rule (see `isIface` above).
-  jvmMethodName: String
-}
-
 // One field of a union case class, in declaration order.  A match binding
 // `case Foo(x) -> …` reads the case object's i-th field; the JVM `getfield`
 // descriptor and the bound local's type must be the field's *declared* type,
@@ -337,14 +315,10 @@ func lastSegment(path: in ModulePath): String {
 // (`Type$Case`, `lowerFuncScoped`'s companion doc comment) — keeps every
 // dot-named function's classfile name unique per (type, member) pair.
 //
-// Called ONLY at registration time (`lowerFuncScoped`'s own definition-site
-// computation, and every `JvmFuncSig` construction site that registers a
-// dot-named IFunc: `collectFileSigs`'s `IFunc` arm), which is also where the result is stashed as
-// `JvmFuncSig.jvmMethodName` — see that field's own doc comment for why a
-// CALL SITE must never recompute or guess this name (a synthesised per-type
-// static that shares this exact `TypeName.member` lookup shape, but lives
-// on its own dedicated class, is never mangled, and only the registration
-// site reliably knows which case it is).
+// Called ONLY where the name is minted (the definition site and `jvmFnCallOf`,
+// the caller side of the same declaration), never guessed at a call site: a
+// synthesised per-type static shares the `TypeName.member` lookup shape, lives
+// on its own class and is not mangled.
 pub func jvmDotMethodName(typeName: in String, memberName: in String): String {
   typeName + "$" + memberName
 }

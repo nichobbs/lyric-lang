@@ -5093,3 +5093,64 @@ test "a construction that fixes one of two type parameters is not modelled (#105
     "generic-union-one-parameter-open"
   )
 }
+
+test "a slice or array payload is a value, and == on its union is not modelled (#10592)" {
+  val bag = "union Bag {\n  case Items(xs: slice[Int])\n  case Fixed(a: array[2, Int])\n  case Nothing\n}\n"
+  assertProvedWithCore(
+    bag +
+      "func f(b: in Bag): Int\n  ensures: result >= 0\n{\n  match b {\n    case Items(xs) -> xs.length\n    case Fixed(a) -> a.length\n    case Nothing -> 0\n  }\n}\n",
+    "sequence-payload-length"
+  )
+  assertProvedWithCore(
+    bag +
+      "func f(b: in Bag): Int\n  ensures: result == 2 or result == 0\n{\n  match b {\n    case Items(_) -> 0\n    case Fixed(a) -> a.length\n    case Nothing -> 0\n  }\n}\n",
+    "array-payload-fixed-length"
+  )
+  assertProvedWithCore(
+    bag +
+      "func f(xs: in slice[Int]): Int\n  requires: xs.length > 0\n  ensures: result == xs[0]\n{\n  match Bag.Items(xs) {\n    case Items(ys) -> ys[0]\n    case Fixed(_) -> 0\n    case Nothing -> 0\n  }\n}\n",
+    "slice-payload-element"
+  )
+  val wrong = proveWithCore(
+    bag +
+      "func f(b: in Bag): Int\n  ensures: result == 0\n{\n  match b {\n    case Items(xs) -> xs.length\n    case Fixed(_) -> 0\n    case Nothing -> 0\n  }\n}\n"
+  )
+  assertTrue(summaryHasCounterexample(wrong), "sequence-payload-refuted")
+  assertUntranslatable(bag + "func f(b: in Bag): Bool\n  ensures: result\n{\n  b == b\n}\n", "slice-payload-equality")
+}
+
+test "an Int payload is within its width (#10592)" {
+  assertProvedWithCore(
+    "union Num {\n  case N(x: Int)\n  case Z\n}\n" +
+      "func f(n: in Num): Int\n  ensures: result <= 2147483647\n{\n  match n {\n    case N(x) -> x\n    case Z -> 0\n  }\n}\n",
+    "int-payload-width"
+  )
+}
+
+test "a union with a value generic parameter is modelled at unknown length (#10592)" {
+  val poly = "union Shape[N: Nat] {\n  case Poly(pts: array[N, Int])\n  case Empty\n}\n"
+  assertProvedWithCore(
+    poly +
+      "func f(s: in Shape[3]): Int\n  ensures: result >= 0\n{\n  match s {\n    case Poly(p) -> p.length\n    case Empty -> 0\n  }\n}\n",
+    "value-generic-length"
+  )
+  assertProvedWithCore(
+    poly +
+      "func f(a: in array[3, Int]): Int\n  ensures: result == a[0]\n{\n  match Shape.Poly(pts = a) {\n    case Poly(p) -> p[0]\n    case Empty -> 0\n  }\n}\n",
+    "value-generic-construction"
+  )
+  // The length is not part of the datatype, so it is not provable: nothing false follows from it.
+  val unknown = proveWithCore(
+    poly +
+      "func f(s: in Shape[3]): Int\n  ensures: result == 3\n{\n  match s {\n    case Poly(p) -> p.length\n    case Empty -> 3\n  }\n}\n"
+  )
+  assertTrue(summaryHasCounterexample(unknown), "value-generic-length-unknown")
+}
+
+test "a record with a slice field is a value payload (#10592)" {
+  assertProvedWithCore(
+    "record Line {\n  pts: slice[Int]\n}\nunion Doc {\n  case L(line: Line)\n  case Blank\n}\n" +
+      "func f(d: in Doc): Int\n  ensures: result >= 0\n{\n  match d {\n    case L(l) -> l.pts.length\n    case Blank -> 0\n  }\n}\n",
+    "record-with-slice-payload"
+  )
+}

@@ -300,6 +300,41 @@ TOML
   printf 'package Account.Internal\n\npub func k(): Int {\n  9\n}\n' > "$d/src/account/internal/k.l"
   runs "a sub-package nested in its parent's directory" "$d" "$target" "11"
 
+  # `call.caller` (D1720) is the position of the direct call, in the file that writes it.
+  d="$(project caller)"
+  cat > "$d/src/a_main.l" <<'EOF'
+package Mf
+
+import Std.Core
+
+func main(): Unit {
+  println(whereFrom())
+  println(whereFrom())
+  val f: () -> String = whereFrom
+  println(f())
+}
+EOF
+  cat > "$d/src/b_woven.l" <<'EOF'
+package Mf
+
+import Std.Core
+
+aspect Where {
+  matches: name in { whereFrom }
+  around(args) -> ret {
+    ret = match call.caller {
+      case Some(at) -> at.file + ":" + toString(at.line)
+      case None -> proceed(args)
+    }
+  }
+}
+
+func whereFrom(): String {
+  "no caller"
+}
+EOF
+  runs "call.caller is the direct call's position" "$d" "$target" $'a_main.l:6\na_main.l:7\nno caller'
+
   # Single files beside a manifest that contributes features: each is named
   # by its real package declaration.
   d="$work/beside"

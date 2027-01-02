@@ -4278,10 +4278,6 @@ func interfaceSelfType(tbl: in SymbolTable, decl: in InterfaceDecl, ownerGeneric
   }
 }
 
-// An interface method's `requires:`/`ensures:` clauses are checked as `Bool`
-// in the method's parameter scope, `result` being the declared return type
-// (#8331).  An implementing method inherits the clauses after type checking,
-// so a clause is reported once, here, at the interface.
 func memberGenericNames(ownerGenerics: in List[String], own: in Option[GenericParams]): List[String] {
   val res: List[String] = newList()
   for g in ownerGenerics {
@@ -4293,6 +4289,10 @@ func memberGenericNames(ownerGenerics: in List[String], own: in Option[GenericPa
   res
 }
 
+// An interface method's `requires:`/`ensures:` clauses are checked as `Bool`
+// in the method's parameter scope, `result` being the declared return type
+// (#8331).  An implementing method inherits the clauses after type checking,
+// so a clause is reported once, here, at the interface.
 func checkInterfaceContracts(
   tbl: in SymbolTable,
   sigs: in Map[String, ResolvedSignature],
@@ -4630,8 +4630,8 @@ func checkProtectedMemberBodies(
           generics = ownerGenerics,
           genericOwners = ownersOfKey(ownerGenerics, decl.name),
           bounds = sig0.bounds,
-          params = sig0.params,
-          returnTy = sig0.returnTy,
+          params = substitutesSelfParams(sig0.params, selfTy),
+          returnTy = substitutesSelf(sig0.returnTy, selfTy),
           isAsync = sig0.isAsync,
           isHot = sig0.isHot,
           isGenerator = sig0.isGenerator,
@@ -4704,8 +4704,8 @@ func checkProtectedMemberBodies(
           generics = combinedGenerics,
           genericOwners = combinedOwners(decl.name, ownerGenerics.count, sig0.genericOwners),
           bounds = sig0.bounds,
-          params = sig0.params,
-          returnTy = sig0.returnTy,
+          params = substitutesSelfParams(sig0.params, selfTy),
+          returnTy = substitutesSelf(sig0.returnTy, selfTy),
           isAsync = sig0.isAsync,
           isHot = sig0.isHot,
           isGenerator = sig0.isGenerator,

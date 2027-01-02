@@ -16741,3 +16741,11 @@ test "an unknown constraint or parameter in an interface's where clause is repor
   assertTrue(hasDiagCode(cr, "T0051"), diagCodesOf(cr))
   assertTrue(hasDiagCode(cr, "T0050"), diagCodesOf(cr))
 }
+
+// `Self` in a protected member's signature is the protected type in its body (#10685).
+test "a protected member reads the fields of a Self parameter and returns Self (#10685)" {
+  val cr = parseCheck(
+    "package P\nprotected type Total {\n  var n: Int = 0\n\n  func sum(other: in Self): Int {\n    n + other.n\n  }\n\n  entry absorb(other: in Self): Unit {\n    n = n + other.n\n  }\n\n  func same(): Self {\n    self\n  }\n}\n"
+  )
+  assertEqualInt(diagCount(cr), 0, diagCodesOf(cr))
+}

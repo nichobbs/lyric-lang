@@ -609,3 +609,83 @@ func passThroughULong(x: ULong): ULong {
 test "a woven ensures: calling a generic compares ULong unsigned (D391)" {
   assertTrue(passThroughULong(18446744073709551615u64) == 18446744073709551615u64, "max ULong satisfies result > 1")
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// `call.caller`: the position of the direct call that entered the function, and
+// None when it was reached through a function value.
+// ─────────────────────────────────────────────────────────────────────────────
+aspect ReportsCaller {
+  matches: name in { callerLine, callerColumn, callerFile }
+  around(args) -> ret {
+    ret = match call.caller {
+      case Some(at) -> {
+        if call.shortName == "callerColumn" {
+          at.column
+        } else if call.shortName == "callerFile" {
+          if at.file.endsWith(".l") and not at.file.contains("/") { 1 } else { 0 }
+        } else {
+          at.line
+        }
+      }
+      case None -> proceed(args)
+    }
+  }
+}
+
+func callerLine(): Int {
+  return 0
+}
+
+func callerColumn(): Int {
+  return 0
+}
+
+func callerFile(): Int {
+  return 0
+}
+
+test "call.caller is the position of the direct call" {
+  val first = callerLine()
+  val second = callerLine()
+  assertEqualInt(second, first + 1, "consecutive calls report consecutive lines")
+  assertTrue(first > 0, "a real line")
+  val a = callerColumn()
+  val b = callerColumn()
+  assertEqualInt(a, b, "the same column for calls indented alike")
+  assertTrue(a > 0, "a real column")
+  assertEqualInt(callerFile(), 1, "the file's name without its directory")
+}
+
+test "call.caller is None through a function value" {
+  val f: () -> Int = callerLine
+  assertEqualInt(f(), 0, "proceed ran because there was no caller")
+}
+
+// Two aspects on one function: the position passes through the outer one.
+aspect OuterPlain {
+  matches: name in { chained }
+  wraps: InnerCaller
+  around(args) -> ret {
+    ret = proceed(args)
+  }
+}
+
+aspect InnerCaller {
+  matches: name in { chained }
+  around(args) -> ret {
+    ret = match call.caller {
+      case Some(at) -> at.line
+      case None -> proceed(args)
+    }
+  }
+}
+
+func chained(x: Int): Int {
+  return x
+}
+
+test "call.caller reaches an inner aspect through an outer one" {
+  val first = chained(1)
+  val second = chained(2)
+  assertEqualInt(second, first + 1, "the inner aspect sees the caller of the chain")
+}

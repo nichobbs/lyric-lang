@@ -1320,6 +1320,20 @@ test "an imported contract's `match` bindings, and members of one, are not read 
   assertTrue(summaryHasCounterexample(proveWithSourcesAndCore(sources, wrong)), "and refutes another")
 }
 
+test "a name in an imported arm's pattern that is a case of the package stays that case (#10592)" {
+  val sources: List[String] = newList()
+  sources.add(
+    "@proof_required\npackage Lib\n\npub union Inner {\n  case Leaf\n  case Node\n}\n\n" +
+      "pub union Outer {\n  case Wrap(i: Inner)\n  case Empty\n}\n\n" +
+      "pub func mk(): Outer\n  ensures: match result { case Wrap(Leaf) -> result == Outer.Wrap(Leaf) case _ -> false }\n" +
+      "{\n  Outer.Wrap(Inner.Leaf)\n}\n"
+  )
+  // The caller's own `Leaf` would capture the arm body's were it read as a binding.
+  val caller = "union Mine {\n  case Leaf\n}\n\n" + "func f(): Int\n  ensures: result == 1\n{\n  match mk() {\n" +
+    "    case Wrap(x) -> match x {\n      case Leaf -> 1\n      case Node -> 0\n    }\n    case Empty -> 0\n  }\n}\n"
+  assertTrue(proved(proveWithSourcesAndCore(sources, caller)), "the imported postcondition names its own `Leaf`")
+}
+
 test "a case written with its package or alias is the case (#10592)" {
   val sources: List[String] = newList()
   sources.add(caseLibSource("@proof_required\n"))

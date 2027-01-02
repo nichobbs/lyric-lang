@@ -4,7 +4,7 @@ Date: 2026-12-31
 Refs: #10393, D1600, D1666 (docs/70 10.2)
 
 Status: accepted. `Self` parameters, bare sibling calls and direct `impl` calls (the interface's clauses and
-the `impl`'s added ones) are implemented. Generic interfaces, method type parameters and `impl`s from built
+the `impl`'s added ones), generic interfaces and method type parameters are implemented. `impl`s from built
 libraries are not yet (tracked in #10393).
 
 ## Decision

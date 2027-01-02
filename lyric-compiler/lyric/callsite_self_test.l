@@ -162,9 +162,7 @@ test "an interface entry name reads back the interface and method, underscores i
 
 test "interface methods that cannot have an entry keep only the in-callee check" {
   val f = expandOf(
-    "package P\n\npub interface Gen[T] {\n  func set(self: in Self, level: in Int): Int\n    requires: level > 0\n}\n\n" +
-      "pub interface Typed {\n  func put[U](self: in Self, v: in U, n: in Int): Int\n    requires: n > 0\n}\n\n" +
-      "pub interface Shadowed {\n  @pure\n  func floor(self: in Self): Int\n\n" +
+    "package P\n\npub interface Shadowed {\n  @pure\n  func floor(self: in Self): Int\n\n" +
       "  func set(self: in Self, level: in Int): Int\n    requires: forall (floor: Int) where floor == 0 implies level > floor()\n}\n\n" +
       "pub interface Impure {\n  func floor(self: in Self): Int\n\n" +
       "  func set(self: in Self, level: in Int): Int\n    requires: level > self.floor()\n}\n"
@@ -172,6 +170,16 @@ test "interface methods that cannot have an entry keep only the in-callee check"
   for n in names(f) {
     assertFalse(n.startsWith(ifacePrePrefix), "no entry: " + n)
   }
+}
+
+test "a generic interface and a method with type parameters get entries (D1699)" {
+  val f = expandOf(
+    "package P\n\npub interface Gen[T] {\n  func set(self: in Self, level: in Int): Int\n    requires: level > 0\n}\n\n" +
+      "pub interface Typed {\n  func put[U](self: in Self, v: in U, n: in Int): Int\n    requires: n > 0\n}\n"
+  )
+  val ns = names(f)
+  assertTrue(ns.contains(ifacePreName("Gen", "set")), "the generic interface's entry")
+  assertTrue(ns.contains(ifacePreName("Typed", "put")), "the generic method's entry")
 }
 
 test "a clause calling a @pure sibling through self gets an entry" {
@@ -294,4 +302,16 @@ test "an added clause that may shadow a field keeps only the in-callee check" {
   for name in names(f) {
     assertFalse(name.startsWith(implPrePrefix), name + " should not exist")
   }
+}
+
+test "a generic interface's entry is generic over the interface's and the method's type parameters" {
+  val f = expandOf(
+    "package P\n\npub interface I[T] {\n  func put[U](self: in Self, x: in T, y: in U, n: in Int): Int\n    requires: n > 0\n}\n"
+  )
+  val pre = funcNamed(f, ifacePreName("I", "put"))
+  match pre.generics {
+    case Some(g) -> assertEqualInt(g.params.count, 2, "the interface's parameter and the method's")
+    case None -> assertTrue(false, "the entry is generic")
+  }
+  assertEqualInt(pre.params.count, 5, "the parameters and the call site")
 }

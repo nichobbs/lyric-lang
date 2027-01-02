@@ -54,11 +54,9 @@ func caseTypeOfItem(it: in Item): Option[CaseType] {
       Some(value = CaseType(name = d.name, cases = cases, fieldNames = names, fieldTypes = types, typeParams = noParams))
     }
     case IUnion(d) -> {
+      // A value generic parameter only sizes arrays (docs/01 §2.7), so it is no sort parameter: the datatype
+      // serves every length, and a payload it sizes has a length the proof does not know.
       val typeParams = genericTypeParamNames(d.generics)
-      // A value generic parameter has no datatype.
-      if match d.generics { case Some(gp) -> gp.params.count != typeParams.count; case None -> false } {
-        return None
-      }
       for c in d.cases {
         cases.add(c.name)
         val fns: List[String] = newList()
@@ -86,16 +84,21 @@ func caseTypeOfItem(it: in Item): Option[CaseType] {
   }
 }
 
-// A payload sort a datatype may hold: its equality in the solver is the runtime's.  An instantiation of another
-// declared datatype, `Option` or `Result` is one when its type arguments are.
+// A payload sort a datatype may hold: its values are immutable and the proof tracks no writes to them.  A slice is
+// never written (D400), and an array or buffer in a union is a value of its own (docs/01 §2.7), so each is one when
+// its elements are, as is an instantiation of another declared datatype, `Option` or `Result` when its type
+// arguments are.  `==` on a datatype is modelled only where `addStructuralEqualityTypes` says so.
 func casePayloadSort(s: in Sort, declared: in Map[String, Bool]): Bool {
   match s {
     case SBool -> true
     case SInt -> true
     case SBitVec(_) -> true
-    // `==` on a datatype holding a float stays unmodelled (`equalityModelledSort`).
+    // `==` on a datatype holding a float or a slice stays unmodelled (`equalityModelledSort`).
     case SFloat64 -> true
     case SString -> true
+    case SSlice(e) -> casePayloadSort(e, declared)
+    case SArray(e) -> casePayloadSort(e, declared)
+    case SBuffer(e) -> casePayloadSort(e, declared)
     case SDatatype(n, args) -> {
       if not (isOptionSort(s) or isResultSort(s) or declared.containsKey(n)) {
         return false
@@ -122,7 +125,12 @@ func caseTypeNameFree(name: in String): Bool {
 // in place, or an instantiation of a generic union or value record.  A union may hold itself, with its own type
 // parameters in order, when a case of it does not; the solver rejects any other cycle (a type nested through
 // another, or a different instantiation of itself), so none is declared.
-func registerCaseDatatypes(file: in SourceFile, distincts: in Map[String, TypeExpr], symbols: in List[SymbolDecl]): Unit {
+func registerCaseDatatypes(
+  file: in SourceFile,
+  distincts: in Map[String, TypeExpr],
+  symbols: in List[SymbolDecl],
+  fieldInfos: in Map[String, SortInfo],
+): Unit {
   val declared: Map[String, Bool] = newMap()
   val candidates: List[CaseType] = newList()
   val records: List[RecordDecl] = newList()
@@ -146,7 +154,7 @@ func registerCaseDatatypes(file: in SourceFile, distincts: in Map[String, TypeEx
       if declared.containsKey(ct.name) {
         continue
       }
-      match caseDatatypeOf(ct, distincts, declared) {
+      match caseDatatypeOf(ct, distincts, declared, fieldInfos) {
         case Some(sym) -> {
           symbols.add(sym)
           declared.add(ct.name, true)
@@ -189,19 +197,15 @@ func recordPayloadsAllowed(d: in RecordDecl, distincts: in Map[String, TypeExpr]
   true
 }
 
-// Adds `d` to `records` when it is a record with no `var` field and only type parameters; a name any
-// declaration of which is not one is left in `notValue`.
+// Adds `d` to `records` when it is a record with no `var` field; a name any declaration of which is not one is
+// left in `notValue`.
 func addValueRecordCandidate(
   d: in RecordDecl,
   records: in List[RecordDecl],
   names: in Map[String, Bool],
   notValue: in Map[String, Bool],
 ): Unit {
-  val valueParameter = match d.generics {
-    case Some(gp) -> gp.params.count != genericTypeParamNames(d.generics).count
-    case None -> false
-  }
-  if valueParameter or recordHasVarField(d) or not caseTypeNameFree(d.name) {
+  if recordHasVarField(d) or not caseTypeNameFree(d.name) {
     if not notValue.containsKey(d.name) {
       notValue.add(d.name, true)
     }
@@ -214,7 +218,10 @@ func addValueRecordCandidate(
 }
 
 func caseDatatypeOf(
-  ct: in CaseType, distincts: in Map[String, TypeExpr], declared: in Map[String, Bool]
+  ct: in CaseType,
+  distincts: in Map[String, TypeExpr],
+  declared: in Map[String, Bool],
+  fieldInfos: in Map[String, SortInfo],
 ): Option[SymbolDecl] {
   val withParams: Map[String, Bool] = newMap()
   for k in mapKeys(declared) {
@@ -232,6 +239,8 @@ func caseDatatypeOf(
   // The union at its own parameters, the one way a case may name it.
   val selfSort: Sort = SDatatype(name = ct.name, args = sortParamSorts)
   val ctors: List[DatatypeCtor] = newList()
+  val selectors: List[String] = newList()
+  val infos: List[SortInfo] = newList()
   var baseCase = false
   var ci = 0
   while ci < ct.cases.count {
@@ -239,17 +248,17 @@ func caseDatatypeOf(
     var recursive = false
     var fi = 0
     while fi < ct.fieldTypes[ci].count {
-      val sort = substSortParams(
-        sortOfTypeExprIn(distincts, ct.typeParams, ct.fieldTypes[ci][fi]).sort,
-        ct.typeParams,
-        sortParamSorts
-      )
+      val raw = sortOfTypeExprIn(distincts, ct.typeParams, ct.fieldTypes[ci][fi])
+      val sort = substSortParams(raw.sort, ct.typeParams, sortParamSorts)
       if smtRenderSort(sort) == smtRenderSort(selfSort) {
         recursive = true
       } else if sortNamesDatatype(sort, ct.name) or not casePayloadSort(sort, withParams) {
         return None
       }
-      fields.add(DatatypeField(name = caseSelectorName(ct.name, ct.cases[ci], ct.fieldNames[ci][fi]), sort = sort))
+      val selector = caseSelectorName(ct.name, ct.cases[ci], ct.fieldNames[ci][fi])
+      fields.add(DatatypeField(name = selector, sort = sort))
+      selectors.add(selector)
+      infos.add(payloadSortInfo(raw, sort, ct.typeParams))
       fi = fi + 1
     }
     if not recursive {
@@ -261,7 +270,31 @@ func caseDatatypeOf(
   if not baseCase {
     return None
   }
+  var si = 0
+  while si < selectors.count {
+    if not fieldInfos.containsKey(selectors[si]) {
+      fieldInfos.add(selectors[si], infos[si])
+    }
+    si = si + 1
+  }
   Some(value = DeclDatatype(name = ct.name, constructors = ctors, params = sortParams))
+}
+
+// The declared facts of a case payload of the type `raw` describes, at the datatype's own sort `sort`.  The element
+// type of a sequence over a type parameter is unknown: an instantiation may narrow it to a range type, which an
+// element write must then be checked against.
+func payloadSortInfo(raw: in SortInfo, sort: in Sort, typeParams: in List[String]): SortInfo {
+  var elemKnown = raw.elem.count > 0
+  for tp in typeParams {
+    if elemKnown and sortNamesDatatype(raw.sort, tp) {
+      elemKnown = false
+    }
+  }
+  if elemKnown {
+    return raw.copy(sort = sort)
+  }
+  val unknownElements: List[SortInfo] = newList()
+  raw.copy(sort = sort, elemRange = RBKNone, elemIntBits = 0, elem = unknownElements)
 }
 
 // ─── Case values in the proved file's scope ──────────────────────────────────
@@ -763,6 +796,8 @@ func withArmBindings(e: in Expr, pkg: in PackageCases): Expr {
       val restore = { x: Expr -> boundName(x, names) }
       val one: List[MatchArm] = newList()
       one.add(arm)
+      // `CE.mapExpr` rewrites expressions, not arm bodies or guards alone, so the arm goes through it in a `match`
+      // of its own: only its names are restored, and the unit scrutinee is discarded.
       val probe = e.copy(kind = EMatch(scrutinee = e.copy(kind = ELiteral(lit = LUnit)), arms = one))
       match CE.mapExpr(probe, restore).kind {
         case EMatch(_, mapped) -> result.add(mapped[0])

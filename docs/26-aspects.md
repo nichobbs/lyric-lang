@@ -320,14 +320,15 @@ weave site:
 | `call.qualifiedName` | `String` | Fully qualified target name (e.g. `MyApp.Handlers.handleRequest`) |
 | `call.shortName` | `String` | Short target name (`handleRequest`) |
 | `call.modulePath` | `String` | Package containing the target |
-| `call.sourceLocation` | `String` | `"<packagePath>:<line>"` of the target's definition (e.g. `"My.Pkg:42"`).  When `packagePath` is empty the weaver substitutes `"<unknown>:<line>"`.  A richer `SourceLoc { file, line, column }` form is tracked for follow-up alongside `call.caller`. |
-| `call.caller` | `Option[SourceLoc]` | Caller site, when available; `None` for entry points and reflective calls.  **Not currently available:** the weaver has no caller-site capture, so any reference surfaces as a weave-time A0043 (see §15). |
+| `call.sourceLocation` | `String` | `"<packagePath>:<line>"` of the target's definition (e.g. `"My.Pkg:42"`).  When `packagePath` is empty the weaver substitutes `"<unknown>:<line>"`. |
+| `call.caller` | `Option[SourceLoc]` | The position of the direct call that entered the function (D1720).  `None` for a call through a function value or an interface, from host code or an entry point, and for a generic or dot-named function of a compiled library. |
 | `call.annotations` | `slice[String]` | Short names of the matched function's annotations (e.g. `["deprecated", "public_api"]`).  The weaver materialises these as string literals, not full `Annotation` objects, so annotation arguments are not accessible here. |
 | `call.elapsed` | `Option[Int]` | `Some(ms)` after `proceed` returns; `None` before `proceed` is called or if the body never calls `proceed`. The earlier zero-sentinel was rejected as a footgun (Q-aspects-003).  Wired in #1298 (D100): the weaver materialises a `var __lyric_call_elapsed: Option[Int] = None` prelude and rewrites each `proceed(args)` into a block that captures `Std.Time.monotonicNanos()` around the target call and assigns `Some(ms)` after it returns; `import Std.Time` is auto-injected (deduplicated) into the woven file. |
 | `call.aspect` | `String` | The current aspect's name (useful when one helper serves several aspects) |
 
-`SourceLoc` is a simple stdlib record; full layout in
-`docs/01-language-reference.md` §1 (TBD pending stdlib doc update).
+`SourceLoc` is `Std.SourceLoc`'s `record SourceLoc { file: String; line: Int; column: Int }`, where `file` is the
+source file's name without its directory and `line` and `column` are 1-based.  A helper that names the type imports
+`Std.SourceLoc`.
 
 The `call` value is read-only.
 
@@ -903,7 +904,7 @@ compiler.
 | `A0025` | `from` references a `pub aspect` template that is not `pub` (cross-package reference to a package-private template). |
 | `A0026` | `from` references a name that is not a template aspect (e.g. a matching aspect or an ordinary type). |
 | `A0042` | `@inline_template` aspect body references `args.<field>` that does not match any parameter of the matched function.  Surfaced by the weaver at weave time (rather than as a downstream type error) so the message names the aspect, the matched function, and the offending field. |
-| `A0043` | `call.<field>` references an ambient field the weaver does not recognise.  Recognised fields today: `shortName`, `qualifiedName`, `modulePath`, `sourceLocation`, `annotations`, `aspect`, `elapsed` (runtime-instrumented per #1298 / D100).  `call.caller` is not available — caller-site capture is unimplemented (§4.3) — so it fires A0043 like any unknown field. |
+| `A0043` | `call.<field>` references an ambient field the weaver does not recognise.  Recognised fields today: `shortName`, `qualifiedName`, `modulePath`, `sourceLocation`, `caller` (D1720), `annotations`, `aspect`, `elapsed` (runtime-instrumented per #1298 / D100). |
 | `A0044` | `config.<field>` references a field with no default and a type the environment cannot give (§8).  Surfaced at weave time to replace the confusing downstream "config not declared" type error. |
 | `A0045` | `aspect … from Pkg.Template` template not found in the build.  The `from` path could not be resolved from the available packages; the instance is silently dropped (no weaving).  Ensure the template package is listed in `[dependencies]` in `lyric.toml`. A library built by an older `lyric` carries no templates in its package interface: rebuild and republish it. |
 | `A0046` | A `from`-instance resolves to a B′-mode template (no `@inline_template`) whose body references `args.<field>` outside of what a `where TArgs has { ... }` row clause declares (docs/56 / D115) — B′-mode `args` is opaque by default (docs/27 §6.1.1). Mark the template `@inline_template` to opt into C-mode field access, declare the field(s) in a row clause, or remove the reference. |

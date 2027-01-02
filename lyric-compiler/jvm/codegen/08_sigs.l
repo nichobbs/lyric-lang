@@ -56,6 +56,10 @@ pub record JvmSigs {
   /// A restored package's `func Type.name`, by the DefPath key its interface declares it under (D1492), which is not the
   /// key the checker calls it by.
   byMemberKey: Map[String, JvmFnRef]
+  /// The members types declare in their bodies, by symbol id.
+  typeMembers: Map[Int, JvmSigSpec]
+  /// The interface of the `impl` block that declares each `impl` member, by the member's symbol id.
+  implMemberIfaces: Map[Int, SymbolId]
   /// The factory methods of each `wire` block (`bootstrap` and an accessor per exposed binding), keyed `<path>|<wire>|<method>`.
   wireCalls: Map[String, JvmSigSpec]
   bySpan: Map[String, List[JvmSigSpec]]
@@ -74,6 +78,8 @@ pub func newJvmSigs(): JvmSigs {
   JvmSigs(
     bySym = newMap(),
     byMemberKey = newMap(),
+    typeMembers = newMap(),
+    implMemberIfaces = newMap(),
     wireCalls = newMap(),
     bySpan = newMap(),
     byName = newMap(),
@@ -255,9 +261,34 @@ func declaringPath(interner: in DefPathInterner, sym: in SymbolId): String {
   }
 }
 
+func isSelfTy(t: in Ty): Bool {
+  match t {
+    case TParam(_, i) -> i == selfParamIndex()
+    case _ -> false
+  }
+}
+
+/// `spec` with `Self` where the member's own declaration in its type writes it: a method of a type's body that names
+/// `Self` is declared with an `Object` slot (the function behind it has the implementing type substituted), which is what
+/// a consumer of the built library, reading only the type's declaration, calls.
+func overlaySelf(spec: in JvmSigSpec, member: in JvmSigSpec): JvmSigSpec {
+  val offset = spec.tys.count - member.tys.count
+  val tys: List[Ty] = newList()
+  var i = 0
+  while i < spec.tys.count {
+    val j = i - offset
+    tys.add(if j >= 0 and isSelfTy(member.tys[j]) { member.tys[j] } else { spec.tys[i] })
+    i = i + 1
+  }
+  spec.copy(tys = tys, ret = if isSelfTy(member.ret) { member.ret } else { spec.ret })
+}
+
 func addFnSpec(headers: in JvmHeaders, interner: in DefPathInterner, f: in TFnDecl): Unit {
   val name = specName(interner, f.sym)
-  val spec = specOfFn(name, f)
+  val spec = match mapGet(headers.sigs.typeMembers, f.sym.id) {
+    case Some(m) -> overlaySelf(specOfFn(name, f), m)
+    case None -> specOfFn(name, f)
+  }
   val path = declaringPath(interner, f.sym)
   addSpec(headers.sigs.bySpan, spanIndexKey(path, f.span), spec)
   addSpec(headers.sigs.byName, path + "|" + name, spec)
@@ -362,6 +393,9 @@ pub func addJvmPackageSigs(
   for im in pkg.impls {
     addImplRow(headers, im.target, im.iface, im.ifaceArgs)
     addImplSpan(headers, spanIndexKey(declaringPath(interner, im.sym), im.span), im.iface)
+    for m in im.members {
+      headers.sigs.implMemberIfaces.add(m.id, im.iface)
+    }
   }
 }
 
@@ -439,7 +473,7 @@ func lastSegmentOfDotted(name: in String): String {
   }
 }
 
-/// A signature as the registry records it: the JVM parameter types and result.
+/// A signature in JVM types: the parameters and the result.
 pub record JvmSigTypes {
   params: List[JvmType]
   ret: JvmType
@@ -624,18 +658,20 @@ func hostSigTy(headers: in JvmHeaders, t: in Ty): JvmType {
 /// The signature of the member `decl` of an `impl` of a host interface.
 pub func jvmHostMemberSigTypes(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[JvmSigTypes] {
   match jvmFindSpec(headers, pkg, decl) {
-    case Some(s) -> {
-      val params: List[JvmType] = newList()
-      var i = if s.names.count > 0 and s.names[0] == "self" { 1 } else { 0 }
-      while i < s.tys.count {
-        val elem = hostSigTy(headers, s.tys[i])
-        params.add(match s.modes[i] { case TMIn -> elem; case _ -> holderParamType(elem) })
-        i = i + 1
-      }
-      Some(value = JvmSigTypes(params = params, ret = hostSigTy(headers, s.ret)))
-    }
+    case Some(s) -> Some(value = hostSigTypes(headers, s))
     case None -> None
   }
+}
+
+func hostSigTypes(headers: in JvmHeaders, s: in JvmSigSpec): JvmSigTypes {
+  val params: List[JvmType] = newList()
+  var i = if s.names.count > 0 and s.names[0] == "self" { 1 } else { 0 }
+  while i < s.tys.count {
+    val elem = hostSigTy(headers, s.tys[i])
+    params.add(match s.modes[i] { case TMIn -> elem; case _ -> holderParamType(elem) })
+    i = i + 1
+  }
+  JvmSigTypes(params = params, ret = hostSigTy(headers, s.ret))
 }
 
 /// The member `name` of the class `cls` with `argc` parameters (its receiver aside), the `nth` of them in declaration
@@ -688,35 +724,89 @@ func implMemberSpec(headers: in JvmHeaders, cls: in String, name: in String, arg
   }
 }
 
-func isWrittenSelf(te: in TypeExpr): Bool {
-  match te.kind {
-    case TSelf -> true
-    case TParen(inner) -> isWrittenSelf(inner)
-    case _ -> false
+/// Whether the class `cls` is a JVM interface: an interface, or a union (a sealed interface).
+func isIfaceClass(headers: in JvmHeaders, cls: in String): Bool {
+  match mapGet(headers.byClass, cls) {
+    case Some(h) -> match h.decl.kind { case TdInterface -> true; case TdUnion -> true; case _ -> false }
+    case None -> false
   }
 }
 
-/// A parameter or result written `Self` is an `Object` slot: the slot an interface declares is over `Self`, and the typed
-/// IR has already substituted the implementing type into the function.
-func eraseWrittenSelf(decl: in FunctionDecl, types: in JvmSigTypes): JvmSigTypes {
-  val written = stripLeadingSelfParam(decl.params)
-  val params: List[JvmType] = newList()
-  var i = 0
-  while i < types.params.count {
-    params.add(
-      if i < written.count and isWrittenSelf(written[i].ty) and not isHolderMode(written[i].mode) {
-        jvmObjectTy()
-      } else {
-        types.params[i]
+func isProtectedClass(headers: in JvmHeaders, cls: in String): Bool {
+  match mapGet(headers.byClass, cls) {
+    case Some(h) -> match h.decl.kind { case TdProtected -> true; case _ -> false }
+    case None -> false
+  }
+}
+
+/// Whether the member `sym` belongs to an `impl` of a host interface, which takes and returns the host's own array
+/// types (#5931).
+func isHostImplMember(headers: in JvmHeaders, sym: in Int): Bool {
+  match mapGet(headers.sigs.implMemberIfaces, sym) {
+    case Some(iface) -> match mapGet(headers.byId, iface.id) {
+      case Some(h) -> match h.decl.kind { case TdExtern(_) -> true; case _ -> false }
+      case None -> false
+    }
+    case None -> false
+  }
+}
+
+/// A method as its class declares it.
+pub record JvmMethodCall {
+  owner: String
+  name: String
+  types: JvmSigTypes
+  isIface: Bool
+}
+
+func jvmMethodCallOf(headers: in JvmHeaders, owner: in String, spec: in JvmSigSpec, isIface: in Bool): JvmMethodCall {
+  JvmMethodCall(owner = owner, name = spec.name, types = jvmTypesOfSpec(headers, spec, true), isIface = isIface)
+}
+
+/// The method `name` of the class `cls` that takes `argc` arguments besides its receiver, called through the symbol
+/// `sym`.  `sym` is the member's own declaration: a function of a package of the build (a method with a body, an `impl`
+/// member) or a member of a type.  A call the typed IR names by no declaration this build holds (the member of a
+/// restored package's `impl`, or of a per-value class of a protected type) is found by its class, name and parameter
+/// count.
+pub func jvmMethodCall(
+  headers: in JvmHeaders, sym: in Int, cls: in String, name: in String, argc: in Int
+): Option[JvmMethodCall] {
+  // A protected type takes the methods of its `impl` blocks as entries emitted with the interface's own descriptor,
+  // which nothing bridges (`buildProtected`), so a call of one takes the interface's signature too: its `Self` is an
+  // `Object` slot.
+  if isProtectedClass(headers, cls) and not headers.sigs.typeMembers.containsKey(sym) {
+    match implMemberSpec(headers, cls, name, argc) {
+      case Some(s) -> return Some(value = jvmMethodCallOf(headers, cls, s, false))
+      case None -> ()
+    }
+  }
+  match mapGet(headers.sigs.bySym, sym) {
+    case Some(r) -> {
+      val call = jvmMethodCallOf(headers, cls, r.spec, isIfaceClass(headers, cls))
+      if isHostImplMember(headers, sym) {
+        return Some(value = call.copy(types = hostSigTypes(headers, r.spec)))
       }
-    )
-    i = i + 1
+      return Some(value = call)
+    }
+    case None -> ()
   }
-  val ret = match decl.ret {
-    case Some(te) -> if isWrittenSelf(te) { jvmObjectTy() } else { types.ret }
-    case None -> types.ret
+  match mapGet(headers.sigs.typeMembers, sym) {
+    case Some(s) -> return Some(value = jvmMethodCallOf(headers, cls, s, isIfaceClass(headers, cls)))
+    case None -> ()
   }
-  JvmSigTypes(params = params, ret = ret)
+  jvmClassMethod(headers, cls, name, argc)
+}
+
+/// The method `name` of the class `cls` with `argc` arguments: as the class declares it, else as an interface it
+/// implements does.
+pub func jvmClassMethod(headers: in JvmHeaders, cls: in String, name: in String, argc: in Int): Option[JvmMethodCall] {
+  match classMemberSpec(headers, cls, name, argc, 0) {
+    case Some(s) -> Some(value = jvmMethodCallOf(headers, cls, s, isIfaceClass(headers, cls)))
+    case None -> match implMemberSpec(headers, cls, name, argc) {
+      case Some(s) -> Some(value = jvmMethodCallOf(headers, cls, s, isIfaceClass(headers, cls)))
+      case None -> None
+    }
+  }
 }
 
 /// The signature of the method `name` of the class `cls`: from the function behind `decl` (a method with a body), from
@@ -733,7 +823,7 @@ pub func jvmMemberSigTypes(
 ): Option[JvmSigTypes] {
   match decl {
     case Some(d) -> match jvmFindSpec(headers, pkg, d) {
-      case Some(s) -> return Some(value = eraseWrittenSelf(d, jvmTypesOfSpec(headers, s, true)))
+      case Some(s) -> return Some(value = jvmTypesOfSpec(headers, s, true))
       case None -> ()
     }
     case None -> ()
