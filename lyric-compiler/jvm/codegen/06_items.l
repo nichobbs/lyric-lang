@@ -395,25 +395,6 @@ func tirFirstForeignImplMethod(
   TirLower.tirTryForeignImplMethod(tir[0], env, implOwnerName(pkgName, targetClass), fn.name, types.params, types.ret)
 }
 
-/// The default method `fn` of the (generic or not) interface `ifaceName`, lowered from the typed IR as the interface's own
-/// instance method (docs/70 phase 4b part 22, D1419): the descriptor is the AST lowering's (the interface's type parameters erase to
-/// `Object`), and the receiver is the interface.  None when the AST lowering is to run.
-func tirFirstInterfaceDefault(
-  tir: in List[TirLower.TirUnitInput],
-  env: in TirLower.TirLowerEnv,
-  headers: in JvmHeaders,
-  pkgName: in String,
-  ifaceName: in String,
-  fn: in FunctionDecl,
-): Option[LFunc] {
-  if tir.count == 0 {
-    return None
-  }
-  val cls = pkgName + "/" + ifaceName
-  val types = memberSigTypes(Some(value = headers), pkgName, cls, fn.name, Some(value = fn), fn.params, 0)
-  TirLower.tirTryMethod(tir[0], env, ifaceName, fn.name, fn.name, types.params, types.ret, false)
-}
-
 /// A member or function the typed IR did not lower is counted in the unit's census when it was not already, so the build ends in `J0010` for it
 /// (D1438): there is no AST lowering to fall back to.
 ///
@@ -1194,11 +1175,17 @@ func buildWire(
   }
 }
 
-// A `wire` or `config` block of the file that the typed IR does not carry (it did not build) is a build error, not a class left
-// out of the jar.
-func noteMissingDecls(tir: in List[TirLower.TirUnitInput], file: in SourceFile): Unit {
+// A `wire`, `config` or interface of the file that the typed IR does not carry (it did not build) is a build error, not a class
+// left out of the jar.
+func noteMissingDecls(
+  tir: in List[TirLower.TirUnitInput], headers: in JvmHeaders, pkgName: in String, file: in SourceFile
+): Unit {
   for item in file.items {
     match item.kind {
+      // Panics (J028) when the type has no declaration.
+      case IInterface(decl) -> {
+        val _ = jvmHeaderOfClass(headers, pkgName + "/" + decl.name)
+      }
       case IWire(decl) -> {
         var found = false
         if tir.count > 0 {
@@ -1292,6 +1279,66 @@ func buildConfig(decl: in TConfigDecl, pkgName: in String, headers: in JvmHeader
   }
   res.add(LPConfig(ns = pkgName, blockName = decl.name, fields = cfgFields))
   res
+}
+
+// The JVM interface class of each interface the package declares: one abstract method per member without a body, and the
+// default methods (docs/70 phase 4b part 22, D1419) as true instance methods, lowered from the typed IR.  A default method
+// is called with `invokeinterface` (#3687), so it must not be static; its descriptor is the one every call of the member
+// takes (`jvmMethodCall`), where the interface's type parameters are `Object`.
+func addInterfaceClasses(
+  headers: in JvmHeaders,
+  pkgName: in String,
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
+  closureAcc: in List[LClosure],
+  usedRuntimeHelpers: in List[String],
+  items: in List[LPackageItem],
+): Unit {
+  for h in headers.all {
+    if h.pkg != pkgName {
+      continue
+    }
+    match h.decl.kind {
+      case TdInterface -> {
+        val abstractMethods: List[MethodInfo] = newList()
+        val concreteFuncs: List[LFunc] = newList()
+        val emptyAttrs: List[Attribute] = newList()
+        for m in h.decl.members {
+          val types = match jvmMethodCall(headers, m.sym.id, h.cls, m.name, m.params.count) {
+            case Some(call) -> call.types
+            case None -> {
+              headers.sigs.errors.add("error[J031]: the typed IR declares no signature for " + h.cls + "#" + m.name)
+              placeholderSigTypes(m.params.count)
+            }
+          }
+          if not m.hasBody {
+            abstractMethods.add(
+              makeMethodInfo(
+                ACC_PUBLIC + ACC_ABSTRACT, m.name, buildDescriptor(types.params, types.ret), emptyAttrs
+              )
+            )
+          } else {
+            val lowered: Option[LFunc] = if tir.count == 0 {
+              None
+            } else {
+              TirLower.tirTryMethod(tir[0], tirEnv, h.decl.name, m.name, m.name, types.params, types.ret, false)
+            }
+            drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+            match lowered {
+              case Some(f) -> concreteFuncs.add(f)
+              case None -> noteNoTirLowering(tir, h.decl.name, m.name)
+            }
+          }
+        }
+        items.add(
+          LPInterface(
+            iface = LInterface(className = h.cls, abstractMethods = abstractMethods, concreteFuncs = concreteFuncs)
+          )
+        )
+      }
+      case _ -> ()
+    }
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2432,33 +2479,6 @@ func placeholderSigTypes(argc: in Int): JvmSigTypes {
     i = i + 1
   }
   JvmSigTypes(params = ps, ret = JVoid)
-}
-
-/// How many members of `members` before `upto` have the name and parameter count of the one at `upto`.
-func sameShapeBefore(names: in List[String], argcs: in List[Int], upto: in Int): Int {
-  var n = 0
-  var i = 0
-  while i < upto {
-    if names[i] == names[upto] and argcs[i] == argcs[upto] {
-      n = n + 1
-    }
-    i = i + 1
-  }
-  n
-}
-
-// `outer` with the type parameters `own` declares appended: the names an
-// interface method's signature erases to `Object` (a method-level `[U]` as
-// well as the interface's own, #7791).
-func withOwnGenericNames(outer: in List[String], own: in Option[GenericParams]): List[String] {
-  val acc: List[String] = newList()
-  for n in outer {
-    acc.add(n)
-  }
-  for n in genericParamNames(own) {
-    acc.add(n)
-  }
-  acc
 }
 
 func dottedPathOfSegments(segments: in List[String]): String {
@@ -5648,75 +5668,8 @@ pub func codegenPackageWithSigs(
         )
         drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
       }
-      case IInterface(decl) -> {
-        // Emit a JVM interface ClassFile: one abstract method per IMSig member.
-        val ifClassName = pkgName + "/" + decl.name
-        val abstractMethods: List[MethodInfo] = newList()
-        val concreteFuncs: List[LFunc] = newList()
-        val emptyAttrs: List[Attribute] = newList()
-        val names: List[String] = newList()
-        val argcs: List[Int] = newList()
-        var imi = 0
-        while imi < decl.members.count {
-          match decl.members[imi] {
-            case IMSig(sig) -> {
-              names.add(sig.name)
-              argcs.add(stripLeadingSelfParam(sig.params).count)
-              // The declared signature, so the abstract method and its call sites agree (#5534, #5607).
-              val types = memberSigTypes(
-                Some(value = headers),
-                pkgName,
-                ifClassName,
-                sig.name,
-                None,
-                sig.params,
-                sameShapeBefore(names, argcs, names.count - 1)
-              )
-              val desc = buildDescriptor(types.params, types.ret)
-              abstractMethods.add(makeMethodInfo(ACC_PUBLIC + ACC_ABSTRACT, sig.name, desc, emptyAttrs))
-            }
-            case IMFunc(fn) -> {
-              names.add(fn.name)
-              argcs.add(stripLeadingSelfParam(fn.params).count)
-              // #3604: an interface default method (a body-bearing `IMFunc`,
-              // as opposed to the abstract `IMSig` case above) must be emitted
-              // as a true non-static instance method (slot 0 = `this`, flags
-              // 0x0001) via `lowerImplMethod` — exactly as an `impl` method is
-              // — because `registerIfaceSig` registers it under
-              // `<ifClass>#<method>` with `isIface = true`, so every call site
-              // dispatches via `invokeinterface` (#3687).  `invokeinterface`
-              // requires the target to be a non-static instance method;
-              // `lowerFuncDecl` (the static/free-function codegen path, flags
-              // 0x0009, `setupStaticParamSlotsAndHolders` with slot 0 = the
-              // first parameter) produced a static method here, so any call
-              // through the interface-typed dispatch path threw
-              // `IncompatibleClassChangeError` at class load — most visibly
-              // for `out`/`inout` params (`setupInstanceParamSlotsAndHolders`
-              // vs `setupStaticParamSlotsAndHolders` differ in slot 0
-              // semantics), but the static/instance mismatch itself is
-              // unconditional. `lowerImplMethod` also strips a leading
-              // explicit `self: in Self` receiver — the same
-              // `stripLeadingSelfParam` discipline `registerIfaceSig` already
-              // applies (#5607) — so the emitted descriptor stays in lockstep
-              // with the registered call-site descriptor.
-              val tirDefault = tirFirstInterfaceDefault(tir, tirEnv, headers, pkgName, decl.name, fn)
-              drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
-              match tirDefault {
-                case Some(f) -> concreteFuncs.add(f)
-                case None -> noteNoTirLowering(tir, decl.name, fn.name)
-              }
-            }
-            case IMAssoc(_) -> {
-            }
-          }
-          imi = imi + 1
-        }
-        items.add(
-          LPInterface(
-            iface = LInterface(className = ifClassName, abstractMethods = abstractMethods, concreteFuncs = concreteFuncs)
-          )
-        )
-      }
+      case IInterface(_) -> {
+      }   // emitted from the typed declarations after this loop
       case IImpl(_) -> {
       }   // handled by pre-pass above
       case IWire(_) -> {
@@ -5752,7 +5705,8 @@ pub func codegenPackageWithSigs(
     i = i + 1
   }
 
-  noteMissingDecls(tir, file)
+  noteMissingDecls(tir, headers, pkgName, file)
+  addInterfaceClasses(headers, pkgName, tir, tirEnv, closureAcc, usedRuntimeHelpers, items)
   if tir.count > 0 {
     for w in tir[0].pkg.wires {
       items.add(LPWire(w = buildWire(w, pkgName, tir[0], tirEnv, headers)))
