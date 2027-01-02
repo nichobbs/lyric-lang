@@ -14,8 +14,9 @@ package Lyric.IfaceBuild
 import Std.Core
 import Std.Collections
 import Std.String as Str
+import Std.Path as Path
 import Lyric.Lexer
-import Lyric.CallsiteExpand.{isCallerEntryName}
+import Lyric.CallsiteExpand.{isCallerEntryName, isPreEntryName}
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr, TSymEntry}
@@ -1184,6 +1185,38 @@ func withAttrs(d: in IfDecl, attrs: in Map[String, IfAttrs], position: in Int): 
   d.copy(attrs = a.copy(position = position))
 }
 
+// A consumer specialises a generic precondition entry from these clauses, so their texts end with where they are
+// declared, as the declaring package's own checks do (D1604).
+func declareClauseSites(contracts: in Map[String, IfContracts], pkg: in String, file: in SourceFile): Unit {
+  for k in mapKeys(contracts) {
+    val stop = match Str.indexOf(k, "(") { case Some(at) -> at; case None -> k.length }
+    val path = Str.substring(k, 0, stop)
+    val leaf = match Str.lastIndexOf(path, "::") {
+      case Some(at) -> Str.substring(path, at + 2, path.length - at - 2)
+      case None -> path
+    }
+    if not isPreEntryName(leaf) {
+      continue
+    }
+    match mapGet(contracts, k) {
+      case Some(c) -> {
+        val pre: List[IfClause] = newList()
+        for clause in c.pre {
+          val at = clause.expr.span.startPos
+          val name = if at.fileId >= 0 and at.fileId < file.files.count {
+            Path.basename(file.files[at.fileId].path)
+          } else {
+            "?"
+          }
+          pre.add(clause.copy(text = clause.text + ", declared at " + pkg + "/" + name + ":" + toString(at.line)))
+        }
+        contracts[k] = c.copy(pre = pre)
+      }
+      case None -> ()
+    }
+  }
+}
+
 /// A dot-named generic function (`func Vec.total[N: Nat]`, the form a value-generic record's method takes, D173) is built under the key the
 /// checker gives it (`Pkg::Vec.total(Vec[N])`) and declared in the interface as a method of its first name (`Pkg::Vec::total(Vec[N])`), so its
 /// body and clauses are also recorded under the declaration's key, which is where a consumer reads them (D1492).
@@ -1664,6 +1697,7 @@ pub func buildIfaceWithProofs(
     return Err(error = bc.errs)
   }
   val contracts = buildPackageContracts(newTyConvCtxWith(res.symbols, deps), res.symbols, file)
+  declareClauseSites(contracts, pkg, file)
   val typeInvariants = buildPackageInvariants(newTyConvCtxWith(res.symbols, deps), res.symbols, file)
   val allBodies = buildPackageBodies(newTyConvCtxWith(res.symbols, deps), res.symbols, file).bodies
   declareDottedBodies(allBodies, contracts)
