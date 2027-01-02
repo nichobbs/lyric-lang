@@ -6287,6 +6287,7 @@ func sliceArraySpecTokenOpt(cctx: in CodegenCtx, e: in MsilType): Option[Int] {
     case MChar -> "char"
     case MByte -> "u1"
     case MString -> "str"
+    case MObject -> "obj"
     case _ -> ""
   }
   if name == "" {
@@ -13924,6 +13925,7 @@ func sliceArraySpecTokensMsil(cctx: in CodegenCtx): List[Int] {
   elems.add(MChar)
   elems.add(MByte)
   elems.add(MString)
+  elems.add(MObject)
   val toks: List[Int] = newList()
   for e in elems {
     match sliceArraySpecTokenOpt(cctx, e) {

@@ -92,3 +92,18 @@ test "a host List bound to a String slice is a real array (#9272)" {
   val g = { -> toList(["x", "y"]) }
   assertEqual(pathCombine(g()), "x/y", "closure result")
 }
+
+// A slice of `T?` is an `object[]`, and is read as one (#9272).
+func countAndJoin(o: in String?): String {
+  val xs: slice[String?] = [o, o]
+  var joined = toString(xs.length)
+  for x in xs {
+    joined = joined + "," + (x ?? "none")
+  }
+  joined + "," + toString(xs.slice(0, 1).length) + "," + toString(xs.concat(xs).length)
+}
+
+test "a slice of T? reads and copies as the object array it is (#9272)" {
+  assertEqual(countAndJoin("a"), "2,a,a,1,4", "a present element")
+  assertEqual(countAndJoin(default()), "2,none,none,1,4", "a missing element")
+}

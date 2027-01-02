@@ -1976,7 +1976,9 @@ pub func arraySpecIndex(el: in MsilType): Int {
     case MBool -> 4
     case MChar -> 5
     case MByte -> 6
-    case _ -> 7
+    case MString -> 7
+    // `object`: the element of a slice of `T?`.
+    case _ -> 8
   }
 }
 
