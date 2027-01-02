@@ -394,6 +394,7 @@ func rewriteCall(
   impls: in Map[Int, ImplMethod],
   implPres: in Map[String, List[SiteChecker]],
   restored: in Restored,
+  symbols: in Map[Int, TSymEntry],
   e: in TExpr,
 ): TExpr {
   match e.kind {
@@ -409,7 +410,7 @@ func rewriteCall(
         }
         val entry = match mapGet(entries, sym.id) {
           case Some(x) -> x
-          case None -> return rewriteRestored(c, it, restored, sym, typeArgs, args, e)
+          case None -> return rewriteRestored(c, it, restored, symbols, sym, typeArgs, args, e)
         }
         if packageOf(it, sym) == c.pkg[0] or args.count != entry.body.params.count {
           return e
@@ -678,30 +679,65 @@ func rewriteRestored(
   c: in Ctx,
   it: in DefPathInterner,
   restored: in Restored,
+  symbols: in Map[Int, TSymEntry],
   sym: in SymbolId,
   typeArgs: in List[Ty],
   args: in List[TArg],
   e: in TExpr,
 ): TExpr {
   val pkg = packageOf(it, sym)
-  if pkg == c.pkg[0] or typeArgs.count > 0 {
+  if pkg == c.pkg[0] {
     return e
   }
   val name = match simpleName(it, sym) { case Some(n) -> n; case None -> return e }
   if name.contains("::") {
     return e
   }
-  val params = match valueArgTys(args) { case Some(p) -> p; case None -> return e }
+  var params = match valueArgTys(args) { case Some(p) -> p; case None -> return e }
+  var ret = e.ty
+  var typeParamCount = 0
+  // A generic function's entries are generic over its own type parameters, so they take its declared signature and
+  // the call's type arguments.
+  if typeArgs.count > 0 {
+    val sig = match mapGet(symbols, sym.id) {
+      case Some(entry) -> match entry.sig { case Some(s) -> s; case None -> return e }
+      case None -> return e
+    }
+    if sig.typeParamCount != typeArgs.count or sig.params.count != args.count {
+      return e
+    }
+    params = sig.params
+    ret = sig.ret
+    typeParamCount = sig.typeParamCount
+  }
   val preParams: List[TParamTy] = newList()
   for p in params {
     preParams.add(p)
   }
   preParams.add(TParamTy(mode = TMIn, ty = tyString()))
-  val pre = match restoredEntry(it, restored, pkg, preName(name), 0, preParams, tyUnit(), false) {
+  val pre = match restoredEntry(it, restored, pkg, preName(name), typeParamCount, preParams, tyUnit(), false) {
     case Some(p) -> p
     case None -> return e
   }
-  val body = match restoredEntry(it, restored, pkg, bodyName(name), 0, params, e.ty, false) {
+  // A consumer specialises a generic from its carried body, and the private body entry would skip the checks of the
+  // public boundary, so a generic function is called itself, after the precondition entry.  Without an entry the
+  // consumer can specialise, the call stays as it is and the function's own refusal names it.
+  if typeArgs.count > 0 {
+    val found = match defPathKeyOf(it, pre.sym) {
+      case Some(key) -> match readCarriedBodyForConsumer(restored.dep, restored.cache, key, it) {
+        case CarriedFound(_) -> true
+        case _ -> false
+      }
+      case None -> false
+    }
+    if not found {
+      return e
+    }
+    val (stmts, reads) = checkedArgs(c, e, args, pre.sym, typeArgs)
+    addUsed(c, pre)
+    return rewrittenCall(c, e, stmts, Direct(sym = sym, typeArgs = typeArgs), reads)
+  }
+  val body = match restoredEntry(it, restored, pkg, bodyName(name), typeParamCount, params, ret, false) {
     case Some(b) -> b
     case None -> return e
   }
@@ -1288,18 +1324,21 @@ pub func rewriteCallsites(
       used = newList(),
       rewritten = newMap()
     )
-    val w = newWalker(
-      { x: TExpr -> None },
-      { x: TExpr -> rewriteCall(c, interner, entries, sites, ifaces, impls, implPres, restored, x) }
-    )
     val symbols: Map[Int, TSymEntry] = newMap()
     for s in pb.pkg.symbols {
       if not symbols.containsKey(s.sym.id) {
         symbols.add(s.sym.id, s)
       }
     }
+    val w = newWalker(
+      { x: TExpr -> None },
+      { x: TExpr -> rewriteCall(c, interner, entries, sites, ifaces, impls, implPres, restored, symbols, x) }
+    )
     // The position is added after the precondition rewrite, which calls the unchecked body of a function.
-    val positions = newWalker({ x: TExpr -> None }, { x: TExpr -> redirectCaller(c, interner, callers, restored, symbols, x) })
+    val positions = newWalker(
+      { x: TExpr -> None },
+      { x: TExpr -> redirectCaller(c, interner, callers, restored, symbols, x) }
+    )
     val rewrite = { f: TFnDecl ->
       c.pkg[0] = packageOf(interner, f.sym)
       match f.body {

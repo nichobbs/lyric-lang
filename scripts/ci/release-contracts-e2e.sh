@@ -1446,6 +1446,12 @@ pub func half(n: Int): Int
 {
   n / 2
 }
+
+pub func keep[T](value: in T, n: Int): T
+  requires: n >= 0
+{
+  value
+}
 EOF2
 cat > "$work/caller-dep/app/lyric.toml" <<'EOF2'
 [package]
@@ -1463,58 +1469,73 @@ output_assembly = "CallerDep.dll"
 [dependencies]
 "Lyric.Lib" = { path = "../lib" }
 EOF2
-cat > "$work/caller-dep/app/src/app.l" <<'EOF2'
+# A generic function's entries are generic too, so the caller check takes the call's type arguments.
+for probe in plain generic; do
+  case $probe in
+    plain)
+      call='half(-1)'
+      okcall='half(10)'
+      ok="ok 5"
+      want="PreconditionViolated: Lib.half requires n >= 0, declared at Lib/lib.l:4 (called at CallerDep/app.l:" ;;
+    generic)
+      call='keep("b", -1)'
+      okcall='keep("a", 1)'
+      ok="ok a"
+      want="PreconditionViolated: Lib.keep requires n >= 0, declared at Lib/lib.l:10 (called at CallerDep/app.l:" ;;
+  esac
+  cat > "$work/caller-dep/app/src/app.l" <<EOF2
 package CallerDep
 
 import Std.Core
 import Lib
 
 func main(): Int {
-  println("ok ${half(10)}")
-  println("bad ${half(-1)}")
+  println("ok \${$okcall}")
+  println("bad \${$call}")
   return 0
 }
 EOF2
-for target in "${targets[@]}"; do
-  modes=(source)
-  [[ "$target" == native ]] && modes+=(objects)
-  for mode in "${modes[@]}"; do
-    rm -rf "$work/caller-dep/app/bin"
-    if [[ "$target" == dotnet ]]; then
-      "$lyric_bin" build --manifest "$work/caller-dep/lib/lyric.toml" >"$work/build.log" 2>&1 || {
+  for target in "${targets[@]}"; do
+    modes=(source)
+    [[ "$target" == native ]] && modes+=(objects)
+    for mode in "${modes[@]}"; do
+      rm -rf "$work/caller-dep/app/bin"
+      if [[ "$target" == dotnet ]]; then
+        "$lyric_bin" build --manifest "$work/caller-dep/lib/lyric.toml" >"$work/build.log" 2>&1 || {
+          cat "$work/build.log" >&2
+          fail=1
+          continue
+        }
+      fi
+      "$lyric_bin" restore --manifest "$work/caller-dep/app/lyric.toml" >"$work/build.log" 2>&1 || {
         cat "$work/build.log" >&2
         fail=1
         continue
       }
-    fi
-    "$lyric_bin" restore --manifest "$work/caller-dep/app/lyric.toml" >"$work/build.log" 2>&1 || {
-      cat "$work/build.log" >&2
-      fail=1
-      continue
-    }
-    prebuilt=()
-    [[ $mode == objects ]] && prebuilt=(LYRIC_NATIVE_PREBUILT=objects)
-    if ! env "${prebuilt[@]}" "$lyric_bin" build --manifest "$work/caller-dep/app/lyric.toml" --target "$target" \
-      >"$work/build.log" 2>&1; then
-      echo "::error::path-dependency caller check ($mode) build failed on --target $target" >&2
-      cat "$work/build.log" >&2
-      fail=1
-      continue
-    fi
-    set +e
-    case "$target" in
-      dotnet) (cd "$work/caller-dep/app/bin" && dotnet exec CallerDep.dll) >"$work/run.log" 2>&1 ;;
-      jvm) (cd "$work/caller-dep/app/bin" && java -jar CallerDep.dll) >"$work/run.log" 2>&1 ;;
-      native) (cd "$work/caller-dep/app/bin" && ./CallerDep.dll) >"$work/run.log" 2>&1 ;;
-    esac
-    status=$?
-    set -e
-    if [[ $status -eq 0 ]] || ! grep -qx "ok 5" "$work/run.log" ||
-      ! grep -q "PreconditionViolated: Lib.half requires n >= 0, declared at Lib/lib.l:4 (called at CallerDep/app.l:" "$work/run.log"; then
-      echo "::error::path-dependency caller check ($mode) on --target $target: expected the caller's line (exit $status)" >&2
-      cat "$work/run.log" >&2
-      fail=1
-    fi
+      prebuilt=()
+      [[ $mode == objects ]] && prebuilt=(LYRIC_NATIVE_PREBUILT=objects)
+      if ! env "${prebuilt[@]}" "$lyric_bin" build --manifest "$work/caller-dep/app/lyric.toml" --target "$target" \
+        >"$work/build.log" 2>&1; then
+        echo "::error::$probe path-dependency caller check ($mode) build failed on --target $target" >&2
+        cat "$work/build.log" >&2
+        fail=1
+        continue
+      fi
+      set +e
+      case "$target" in
+        dotnet) (cd "$work/caller-dep/app/bin" && dotnet exec CallerDep.dll) >"$work/run.log" 2>&1 ;;
+        jvm) (cd "$work/caller-dep/app/bin" && java -jar CallerDep.dll) >"$work/run.log" 2>&1 ;;
+        native) (cd "$work/caller-dep/app/bin" && ./CallerDep.dll) >"$work/run.log" 2>&1 ;;
+      esac
+      status=$?
+      set -e
+      if [[ $status -eq 0 ]] || ! grep -qx "$ok" "$work/run.log" ||
+        ! grep -qF "$want" "$work/run.log"; then
+        echo "::error::$probe path-dependency caller check ($mode) on --target $target: expected the caller's line (exit $status)" >&2
+        cat "$work/run.log" >&2
+        fail=1
+      fi
+    done
   done
 done
 
