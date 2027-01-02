@@ -51,26 +51,28 @@ func checkOne(src: in String): CheckResult {
   checkWith(src, none)
 }
 
-// The parameter counts the checker recorded for the file's calls, which the
-// backends bind the callee by.
-func recordedArities(cr: in CheckResult): List[Int] {
-  val acc: List[Int] = newList()
-  for k in mapKeys(cr.symbols.methodCallArities) {
-    match mapGet(cr.symbols.methodCallArities, k) {
-      case Some(n) -> acc.add(n)
+// The DefPath key of the declaration each call resolved to (`Pkg::name(params)`, receiver included),
+// which the typed IR binds the call to.
+func calleeKeys(cr: in CheckResult): List[String] {
+  val acc: List[String] = newList()
+  for node in mapKeys(cr.symbols.calleeByNode) {
+    match mapGet(cr.symbols.calleeByNode, node) {
+      case Some(id) -> match defPathKeyOf(cr.symbols.interner, id) { case Some(k) -> acc.add(k); case None -> () }
       case None -> ()
     }
   }
   acc
 }
 
-func hasArity(cr: in CheckResult, n: in Int): Bool {
-  for a in recordedArities(cr) {
-    if a == n {
-      return true
+// The number of callees taking `n` parameters, receiver included.
+func calleesTaking(cr: in CheckResult, n: in Int): Int {
+  var count = 0
+  for k in calleeKeys(cr) {
+    if defPathParamCount(k) == n {
+      count = count + 1
     }
   }
-  false
+  count
 }
 
 val fFirst: String = "package App\nfunc f(x: in Int, y: in Int = 1): Int { x + y }\nfunc f(x: in Int, y: in Int = 10, z: in Int = 100): Int { x + y + z }\n"
@@ -84,8 +86,8 @@ test "a call through defaults binds the declaration that fills the fewest" {
   for decls in orders {
     val cr = checkOne(decls + "func g(a: in Int): Int { f(a) }\n")
     assertEqualInt(cr.diagnostics.count, 0, "no diagnostic (" + codesOf(cr) + ")")
-    assertTrue(hasArity(cr, 2), "the call is recorded as binding the two-parameter declaration")
-    assertFalse(hasArity(cr, 3), "and not the three-parameter one")
+    assertEqualInt(calleesTaking(cr, 2), 1, "the call is recorded as binding the two-parameter declaration")
+    assertEqualInt(calleesTaking(cr, 3), 0, "and not the three-parameter one")
   }
 }
 
@@ -105,21 +107,21 @@ test "a call supplying every parameter wins over one filling defaults" {
   val src = "package App\nfunc k(a: in Int, b: in Int): Int { a + b }\nfunc k(a: in Int, b: in Int = 1, c: in Int = 2): Int { a + b + c }\nfunc g(): Int { k(1, 2) }\n"
   val cr = checkOne(src)
   assertEqualInt(cr.diagnostics.count, 0, codesOf(cr))
-  assertFalse(hasArity(cr, 3), "k(1, 2) binds the two-parameter declaration")
+  assertEqualInt(calleesTaking(cr, 3), 0, "k(1, 2) binds the two-parameter declaration")
 }
 
 test "the argument types filter before the number of defaults" {
   val src = "package App\nfunc m(x: in Int, y: in Int = 1): Int { x }\nfunc m[T](x: in T, y: in Int = 1, z: in Int = 2): Int { y }\nfunc g(): Int { m(\"s\") }\n"
   val cr = checkOne(src)
   assertEqualInt(cr.diagnostics.count, 0, "m(String) fits only the generic declaration (" + codesOf(cr) + ")")
-  assertTrue(hasArity(cr, 3), "recorded as the three-parameter declaration")
+  assertEqualInt(calleesTaking(cr, 3), 1, "recorded as the three-parameter declaration")
 }
 
 test "a name only one declaration has selects it" {
   val src = "package App\nfunc n(a: in Int, b: in Int = 1): Int { b }\nfunc n(a: in Int, c: in Int = 5, d: in Int = 6): Int { c }\nfunc g(): Int { n(1, c = 7) + n(1, b = 3) }\n"
   val cr = checkOne(src)
   assertEqualInt(cr.diagnostics.count, 0, codesOf(cr))
-  assertTrue(hasArity(cr, 3), "n(1, c = 7) binds the declaration naming c")
+  assertEqualInt(calleesTaking(cr, 3), 1, "n(1, c = 7) binds the declaration naming c")
 }
 
 test "a call no declaration takes is T0042 against a real declaration" {
@@ -188,5 +190,6 @@ test "a method call fills the fewest defaults" {
   val src = "package App\nrecord R {\n  n: Int\n  func m(self: in R, x: in Int, y: in Int = 10, z: in Int = 100): Int { x }\n  func m(self: in R, x: in Int, y: in Int = 1): Int { y }\n}\nfunc g(r: in R): Int { r.m(1) }\n"
   val cr = checkOne(src)
   assertEqualInt(cr.diagnostics.count, 0, codesOf(cr))
-  assertTrue(hasArity(cr, 2), "r.m(1) binds the two-parameter method")
+  assertEqualInt(calleesTaking(cr, 3), 1, "r.m(1) binds the method taking a receiver, x and y")
+  assertEqualInt(calleesTaking(cr, 4), 0, "and not the one also taking z")
 }

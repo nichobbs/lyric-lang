@@ -1165,6 +1165,8 @@ pub interface Pump {
     requires: n > 0
 
   func pair(self: in Self, other: in Self): Int
+
+  func drip(self: in Self, n: in Int): Int
 }
 
 pub record Tank {
@@ -1189,18 +1191,26 @@ impl Pump for Tank {
   {
     other.cap
   }
+
+  func drip(self: in Tank, n: in Int): Int
+    requires: (match n { case k -> k <= cap })
+  {
+    n
+  }
 }
 EOF2
 runline=$(grep -n "requires: n > 0" "$work/caller/src/money/money.l" | tail -1 | cut -d: -f1)
 limitline=$(grep -n "requires: n < limit()" "$work/caller/src/money/money.l" | cut -d: -f1)
 capline=$(grep -n "requires: n <= cap" "$work/caller/src/money/money.l" | cut -d: -f1)
 pairline=$(grep -n "requires: other.cap >= self.cap" "$work/caller/src/money/money.l" | cut -d: -f1)
-for probe in iface sibling field self; do
+dripline=$(grep -n "requires: (match n" "$work/caller/src/money/money.l" | cut -d: -f1)
+for probe in iface sibling field self binder; do
   case $probe in
     iface) call='t.run(0)'; want="Money.Pump.run requires n > 0, declared at Money/money.l:$runline" ;;
     sibling) call='t.run(20)'; want="Money.Tank.run requires n < limit(), declared at Money/money.l:$limitline" ;;
     field) call='t.run(7)'; want="Money.Tank.run requires n <= cap, declared at Money/money.l:$capline" ;;
     self) call='t.pair(Tank(cap = 1))'; want="Money.Tank.pair requires other.cap >= self.cap, declared at Money/money.l:$pairline" ;;
+    binder) call='t.drip(9)'; want="Money.Tank.drip requires (match n { case k -> k <= cap }), declared at Money/money.l:$dripline" ;;
   esac
   cat > "$work/caller/src/app/app.l" <<EOF2
 package App

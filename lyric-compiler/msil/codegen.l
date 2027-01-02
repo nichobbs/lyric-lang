@@ -270,7 +270,6 @@ pub record CodegenCtx {
   // value-type fields are compared with ceq vs. Object.Equals (#1442).
   fieldMsilTypes: Map[String, MsilType]
   funcTokens: Map[String, Int]  // funcName → MethodDef token
-  pbFuncRetTypes: Map[String, MsilType]
   funcRetTypes: Map[String, MsilType]  // funcName → MsilType of declared return
   // funcName → declared parameter MsilTypes (same arity-qualified + bare keys
   // as funcTokens).  Used to thread a call argument's expected type into
@@ -394,11 +393,6 @@ pub record CodegenCtx {
   // `methodParamModes`: a call omitting a defaulted argument splices its
   // default (`methodArgsWithDefaultsMsil`, #7820).
   methodParamDecls: Map[String, List[Param]]
-  /// The function each bare or package-qualified call of the package being
-  /// lowered resolved to, as the checker's rendered DefPath, keyed by
-  /// `methodCallSiteKey` (`Lyric.TypeChecker`'s `calleeSites`, D336; set per
-  /// package by the bridge).
-  calleeSites: Map[String, String]
   // A restored function's declared parameter MsilTypes, keyed by FQN.
   // `funcParamTypes` records its scalar parameters as `MObject` (see
   // `registerRestoredFunc`), which the method-style call of a restored
@@ -444,6 +438,8 @@ pub record CodegenCtx {
   // when no package defines `main` (library-shaped bundle).  See #1183
   // Phase 2.
   mainEntryToken: List[Int]
+  /// Each package's `planPackageMsil`, recorded by `addPackageTokens` and emitted from by `codegenMPackage`.
+  packagePlans: Map[String, List[PlanEntryMsil]] = newMap()
   // Cross-package union case lookup (#1183 codegen port).  Maps a union
   // case's simple name (e.g. "Some") to its FQN ctor key
   // (e.g. "Std.Core.Option$Some") so the construction site can resolve
@@ -2163,7 +2159,6 @@ pub func newCodegenCtx(
     fieldVarIndices = newMap(),
     fieldMsilTypes = newMap(),
     funcTokens = funcToks,
-    pbFuncRetTypes = newMap(),
     funcRetTypes = newMap(),
     funcParamTypes = newMap(),
     // flat "fqn/paramN" → name
@@ -2220,7 +2215,6 @@ pub func newCodegenCtx(
     methodParamTypes = newMap(),
     methodParamModes = newMap(),
     methodParamDecls = newMap(),
-    calleeSites = newMap(),
     restoredFuncParamTypes = newMap(),
     restoredHiddenFuncs = newMap(),
     restoredLinks = newMap(),
@@ -2498,188 +2492,6 @@ func stripExplicitSelfParamMsil(params: in List[Param]): List[Param] {
   }
 }
 
-// Seed `cctx.funcRetTypes` with a Task/Task<T> placeholder for one async SM
-// function, so `countSmFieldsMsil` (via `isTaskTypeMsil`) can recognise an
-// `await` of this function as a real Task even before the function's own
-// package has gone through its full `addPackageTokens` pass.  The inner T is
-// irrelevant for field counting; whichever package's own pass reaches this
-// declaration later always overwrites the placeholder with the correct
-// Task/Task<T> type once `enumTypeNames` is fully populated for that package
-// (mapping the type before that would produce `MClass` instead of
-// `MInt` for a local-enum return type, corrupting the awaiter TypeSpec /
-// MemberRef signature if the later overwrite were ever missing).
-//
-// Extracted so the SAME seeding can run bundle-wide, once, before ANY
-// package's own `addPackageTokens` — see `preSeedBundleAsyncRetTypesMsil`.
-// Without a bundle-wide seed, an `async func` that `await`s a call to a
-// function declared in a LATER package (per `[project.packages]` order) sees
-// an unresolved (`MObject`) return type at prediction time — `isTaskTypeMsil`
-// then rejects it, so `countSmFieldsMsil` undercounts that await's awaiter
-// field by one. Since the field-count prediction runs before the awaited
-// package has been visited at all, the real codegen (which runs only after
-// every package has been through `addPackageTokens`) DOES resolve the type
-// correctly and DOES emit the awaiter field — so the real SM class ends up
-// with one more field than predicted, and every FieldDef/MethodDef token
-// predicted for any later package is silently off by one (#5177).
-func seedAsyncFuncRetTypePlaceholderMsil(
-  cctx: in CodegenCtx,
-  pkgName: in String,
-  declaredPkg: in String,
-  decl: in FunctionDecl,
-): Unit {
-  if decl.isAsync {
-    val isGen0 = funcBodyContainsYieldMsil(decl)
-    val isSm0 = not isGen0 and not hasExternTargetMsil(decl.annotations)
-    if isSm0 {
-      val fqn0 = pkgName + "." + decl.name
-      val arityKey0 = fqn0 + "/" + toString(decl.params.count)
-      if not cctx.funcRetTypes.containsKey(arityKey0) {
-        val bareRetTy0 = match decl.ret {
-          case Some(_) -> {
-            val r = declaredRetMsil(cctx, decl, declaredPkg)
-            if elementTypeByte(r) == 0 {
-              MVoid
-            } else {
-              r
-            }
-          }
-          case None -> MVoid
-        }
-        val retTy0 = if bareRetTy0 == MVoid {
-          MClassRef(typeRefCode = tdrTypeRef(cctx.trTask), clrFqn = "System.Threading.Tasks.Task")
-        } else {
-          val kfRetArgs0: List[MsilType] = newList()
-          kfRetArgs0.add(bareRetTy0)
-          MGenericInst(typeRefCode = tdrTypeRef(cctx.trTask1), headFqn = "System.Threading.Tasks.Task`1", typeArgs = kfRetArgs0)
-        }
-        cctx.funcRetTypes.add(arityKey0, retTy0)
-        if not cctx.funcRetTypes.containsKey(fqn0) {
-          cctx.funcRetTypes.add(fqn0, retTy0)
-        }
-      }
-    }
-  }
-}
-
-// Bundle-wide counterpart to the per-package Pre-pass 0 inside
-// `addPackageTokens`: walk EVERY package's items (already parsed + mono'd,
-// so specialised async generics are included) and, for every function
-// declared anywhere in the bundle:
-//   1. register its bare "pkgName.funcName" in `cctx.bundleFuncFqns`, so
-//      `findImportedFqn`/`findImportedFqnWithHint` recognise a real
-//      cross-package call target even when the CALLEE's own package hasn't
-//      reached its own `addPackageTokens` pass yet (packages are visited in
-//      `[project.packages]` declaration order, not call-graph order);
-//   2. if it's an async function, seed a Task/Task<T> return-type
-//      placeholder, so `isTaskTypeMsil` recognises an `await` of it too.
-// Both matter for the SAME reason: `countSmFieldsMsil`'s awaiter-field count
-// for an async function that `await`s a call into a LATER package would
-// otherwise see an unresolved (MObject) return type at prediction time and
-// undercount that await's field by one — the real codegen (which runs only
-// after every package has been through addPackageTokens) resolves the type
-// correctly and DOES emit the field, so every FieldDef/MethodDef token
-// predicted for every later package silently ends up off by one (#5177).
-//
-// Call once, right after every package's source file is finalised and
-// before the per-package `addPackageTokens` loop starts. A no-op for a
-// single-file compile (nothing to seed ahead of — the per-file Pre-pass 0
-// inside `addPackageTokens` already covers same-package forward references).
-pub func preSeedBundleAsyncRetTypesMsil(
-  cctx: in CodegenCtx, files: in List[SourceFile], pkgNames: in List[String]
-): Unit {
-  var fi = 0
-  while fi < files.count {
-    val file = files[fi]
-    val pkgName = pkgNames[fi]
-    // The typed declarations are recorded under the name the file declares, which a manifest's name may differ from.
-    val declaredPkg = segmentsToStringMsil(file.packageDecl.path.segments, file.packageDecl.path.segments.count)
-    var ii = 0
-    while ii < file.items.count {
-      match file.items[ii].kind {
-        case IFunc(decl) -> seedAsyncFuncRetTypePlaceholderMsil(cctx, pkgName, declaredPkg, decl)
-        case _ -> {
-        }
-      }
-      ii = ii + 1
-    }
-    pbSeedTypeInfoItemsMsil(cctx, pkgName, file.items)
-    fi = fi + 1
-  }
-}
-
-// ── Bundle-stable pre-scan type registries (#5606 sibling fix) ───────────────
-// Seed `pbFuncRetTypes` from one package's items.  First registration wins, so calling this both bundle-wide
-// (before the package loop) and per-package (top of `addPackageTokens`) is
-// idempotent.  These maps let the await pre-scan type method-call receivers
-// (`await response.bodyText()`) without consulting the live token maps, whose
-// contents differ between the Pass-1 count and the Phase-B count.  Always the
-// BARE declared return, never Task-wrapped: `pbMethodCallRetPB`'s receiver-chain
-// resolution and the `EMember`/`EMatch` typing above assume these registries
-// name the logical (post-await) type, and Task-wrapping them for async items
-// was tried (#5731) and reverted after it corrupted receiver-chain typing for
-// blocking-`@externTarget async` methods (whose Lyric-visible wrapper returns
-// the bare type, not Task<T>), producing a real SIGSEGV in
-// `lyric-stdlib/tests/http_tests.l`. The narrower bug this would have fixed
-// (an uncounted await on a bundle-local/restored async interface method, e.g.
-// `Std.Http.HttpClient.send`) remains open — see docs/59 or the PR description
-// for the known repro.
-func pbSeedRetTy(cctx: in CodegenCtx, fqn: in String, arity: in Int, ret: in MsilType): Unit {
-  val arityKey = fqn + "/" + toString(arity)
-  if not cctx.pbFuncRetTypes.containsKey(arityKey) {
-    cctx.pbFuncRetTypes.add(arityKey, ret)
-  }
-  if not cctx.pbFuncRetTypes.containsKey(fqn) {
-    cctx.pbFuncRetTypes.add(fqn, ret)
-  }
-}
-
-/// Seeds `pbFuncRetTypes` from the functions of one of the build's own packages.  A function the typed IR has no
-/// declaration of (a helper appended after it was built, or one a type error dropped) seeds nothing: the pre-scan is
-/// only a hint, and lowering such a function reports it.
-pub func pbSeedTypeInfoItemsMsil(cctx: in CodegenCtx, pkgName: in String, items: in List[Item]): Unit {
-  var ii = 0
-  while ii < items.count {
-    match items[ii].kind {
-      case IFunc(decl) -> {
-        match findHeaderFnSig(cctx, pkgName, decl) {
-          case Some(sig) -> {
-            val ret = match decl.ret { case Some(_) -> msilSigTy(cctx, sig.ret, pkgName, SigDecl); case None -> MVoid }
-            pbSeedRetTy(cctx, pkgName + "." + decl.name, decl.params.count, ret)
-          }
-          case None -> ()
-        }
-      }
-      case _ -> {
-      }
-    }
-    ii = ii + 1
-  }
-}
-
-/// Seeds `pbFuncRetTypes` from the functions of a package the build references.  A function whose signature did not
-/// convert has no typed declaration and seeds nothing: its registration reports it.
-func pbSeedDepTypeInfoItemsMsil(cctx: in CodegenCtx, pkgName: in String, items: in List[Item]): Unit {
-  var ii = 0
-  while ii < items.count {
-    match items[ii].kind {
-      case IFunc(decl) -> {
-        val fqn = pkgName + "." + decl.name
-        val from = if isSome(decl.generics) { cctx.headerDepGenericFns } else { cctx.headerDepFns }
-        match mapGet(from, fqn + "/" + toString(decl.params.count)) {
-          case Some(f) -> {
-            val ret = match decl.ret { case Some(_) -> msilSigTy(cctx, f.ret, pkgName, SigDecl); case None -> MVoid }
-            pbSeedRetTy(cctx, fqn, decl.params.count, ret)
-          }
-          case None -> ()
-        }
-      }
-      case _ -> {
-      }
-    }
-    ii = ii + 1
-  }
-}
-
 // ── Wire ABI helpers (#5021) ─────────────────────────────────────────────────
 // A wire lowers to static state + methods on the package host class:
 // one private static field per EXPOSED binding, a `<Wire>_bootstrap`
@@ -2906,6 +2718,133 @@ ref record RowCursorMsil {
   var method: Int
 }
 
+/// One item of a package that adds rows to the TypeDef, Field or MethodDef tables.  `host` items put their rows in the
+/// package's host class; the others are types of their own.  `owner` is the type's name, or the host class's.  `fields`
+/// and `methods` are the positions, in the item's member list, of the members that take a row, in row order (a wire's
+/// positions are into `wireExposedNamesMsil`, its methods the exposed bindings after the bootstrap).
+pub record PlanEntryMsil {
+  item: Item
+  host: Bool
+  owner: String
+  fields: List[Int]
+  methods: List[Int]
+}
+
+func planEntryMsil(item: in Item, host: in Bool, owner: in String): PlanEntryMsil {
+  PlanEntryMsil(item = item, host = host, owner = owner, fields = newList(), methods = newList())
+}
+
+func allPositionsMsil(count: in Int, into: in List[Int]): Unit {
+  for i in 0 ..< count {
+    into.add(i)
+  }
+}
+
+/// The items of `file` that add table rows, in source order.  `addPackageTokens` predicts the rows from this list and
+/// `codegenMPackage` emits from it, so the two cannot disagree about which items and members there are (#8894).  Rows go
+/// out in this order: every type item's, then the `LyricHidden` constructor of a package with a hidden export, then the
+/// host class's, its static fields and its methods each in this list's order.  The methods of an `impl` block belong to
+/// their target type and are given out with it (`reserveImplMethodRowsMsil`).
+pub func planPackageMsil(file: in SourceFile, pkgName: in String): List[PlanEntryMsil] {
+  val plan: List[PlanEntryMsil] = newList()
+  for item in file.items {
+    match item.kind {
+      case IRecord(decl) -> plan.add(recordPlanEntryMsil(item, pkgName, decl))
+      case IExposedRec(decl) -> plan.add(recordPlanEntryMsil(item, pkgName, decl))
+      case IUnion(decl) -> plan.add(planEntryMsil(item, false, pkgName + "." + decl.name))
+      case IEnum(decl) -> plan.add(planEntryMsil(item, false, pkgName + "." + decl.name))
+      case IDistinctType(decl) -> plan.add(planEntryMsil(item, false, pkgName + "." + decl.name))
+      case IConfig(decl) -> if decl.fields.count > 0 {
+        val e = planEntryMsil(item, false, pkgName + "." + decl.name)
+        allPositionsMsil(decl.fields.count, e.fields)
+        plan.add(e)
+      }
+      case IInterface(decl) -> {
+        val e = planEntryMsil(item, false, pkgName + "." + decl.name)
+        for i in 0 ..< decl.members.count {
+          match decl.members[i] {
+            case IMSig(_) -> e.methods.add(i)
+            case IMFunc(_) -> e.methods.add(i)
+            case IMAssoc(_) -> ()
+          }
+        }
+        plan.add(e)
+      }
+      case IOpaque(decl) -> if decl.hasBody {
+        val e = planEntryMsil(item, false, pkgName + "." + decl.name)
+        for i in 0 ..< decl.members.count {
+          match decl.members[i] {
+            case OMField(_) -> e.fields.add(i)
+            case OMInvariant(_) -> ()
+          }
+        }
+        plan.add(e)
+      }
+      case IProtected(decl) -> {
+        val e = planEntryMsil(item, false, pkgName + "." + decl.name)
+        for i in 0 ..< decl.members.count {
+          match decl.members[i] {
+            case PMField(_) -> e.fields.add(i)
+            case PMEntry(_) -> e.methods.add(i)
+            case PMFunc(_) -> e.methods.add(i)
+            case PMInvariant(_) -> ()
+          }
+        }
+        plan.add(e)
+      }
+      case IConst(_) -> {
+        val e = planEntryMsil(item, true, pkgName)
+        e.fields.add(0)
+        plan.add(e)
+      }
+      case IVal(_) -> {
+        val e = planEntryMsil(item, true, pkgName)
+        e.fields.add(0)
+        plan.add(e)
+      }
+      case IWire(decl) -> {
+        val e = planEntryMsil(item, true, pkgName)
+        val exposes = wireExposedNamesMsil(decl)
+        allPositionsMsil(exposes.count, e.fields)
+        allPositionsMsil(exposes.count, e.methods)
+        plan.add(e)
+      }
+      case IFunc(_) -> {
+        val e = planEntryMsil(item, true, pkgName)
+        e.methods.add(0)
+        plan.add(e)
+      }
+      // An `extern func` adds no row; emission rejects one that names no library.
+      case IExternFunc(_) -> plan.add(planEntryMsil(item, false, pkgName))
+      // No rows of their own: `impl` methods go out with their target, aspects are woven away, and the rest are
+      // erased or compile-time only.
+      case IImpl(_) -> ()
+      case IAspect(_) -> ()
+      case ITypeAlias(_) -> ()
+      case IScopeKind(_) -> ()
+      case IExtern(_) -> ()
+      case IExternType(_) -> ()
+      case ITest(_) -> ()
+      case IProperty(_) -> ()
+      case IFixture(_) -> ()
+      case IError -> ()
+    }
+  }
+  plan
+}
+
+func recordPlanEntryMsil(item: in Item, pkgName: in String, decl: in RecordDecl): PlanEntryMsil {
+  val e = planEntryMsil(item, false, pkgName + "." + decl.name)
+  for i in 0 ..< decl.members.count {
+    match decl.members[i] {
+      case RMField(_) -> e.fields.add(i)
+      case RMFunc(_) -> e.methods.add(i)
+      case _ -> ()
+    }
+  }
+  e
+}
+
 /// Gives out the Field and MethodDef rows of a record, or an exposed record, in the order `lowerRecordMsil` emits them:
 /// the fields, the `.ctor`, the record's own methods, the methods of its `impl` blocks (#878), then the synthesised
 /// overrides (#1480).  An exposed record has the same layout, generic registration included (#6529, docs/43).
@@ -2913,7 +2852,7 @@ func reserveRecordRowsMsil(
   cctx: in CodegenCtx,
   pkgName: in String,
   decl: in RecordDecl,
-  anns: in List[Annotation],
+  entry: in PlanEntryMsil,
   implRows: in List[ImplMethodRowMsil],
   rows: in RowCursorMsil,
 ): Unit {
@@ -2921,7 +2860,7 @@ func reserveRecordRowsMsil(
   var methodDefRow = rows.method
   // lowerMRecord: FieldDef per field; .ctor MethodDef; RMFunc MethodDefs;
   // followed by injected impl-method MethodDefs (#878).
-  val className = pkgName + "." + decl.name
+  val className = entry.owner
   // Cross-package type-name index (#1183 codegen port).
   registerTypeFqnCandidate(cctx, decl.name, className)
   // In-bundle generic record support (#2362 / docs/43): a `value: T` field
@@ -2945,9 +2884,8 @@ func reserveRecordRowsMsil(
     cctx.genericTypeArity.add(className, recGenerics.count)
   }
   val recCtorParams: List[MsilType] = newList()
-  var fi = 0
   var fpos = 0
-  while fi < decl.members.count {
+  for fi in entry.fields {
     match decl.members[fi] {
       case RMField(f) -> {
         val tok = 0x04000000 + fieldDefRow
@@ -2994,10 +2932,8 @@ func reserveRecordRowsMsil(
         fpos = fpos + 1
         fieldDefRow = fieldDefRow + 1
       }
-      case _ -> {
-      }
+      case _ -> panic("msil plan: record field position " + toString(fi) + " of " + className + " is not a field")
     }
-    fi = fi + 1
   }
   if recGenerics.count > 0 {
     if not cctx.genericTypeArity.containsKey(className) {
@@ -3010,8 +2946,7 @@ func reserveRecordRowsMsil(
   cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
   cctx.plainRecordClasses.add(className, true)
   methodDefRow = methodDefRow + 1
-  var mi = 0
-  while mi < decl.members.count {
+  for mi in entry.methods {
     match decl.members[mi] {
       case RMFunc(fn) -> {
         // Arity-qualified key guards against duplicate-key crashes and
@@ -3040,15 +2975,13 @@ func reserveRecordRowsMsil(
         }
         methodDefRow = methodDefRow + 1
       }
-      case _ -> {
-      }
+      case _ -> panic("msil plan: record method position " + toString(mi) + " of " + className + " is not a method")
     }
-    mi = mi + 1
   }
   // Register impl-method tokens for this record (#878).
   methodDefRow = reserveImplMethodRowsMsil(cctx, className, implRows, methodDefRow)
   // The synthesised overrides come last (`appendDeriveOverridesMsil`).
-  methodDefRow = reserveRecordOverrideRowsMsil(cctx, className, decl, anns, methodDefRow)
+  methodDefRow = reserveRecordOverrideRowsMsil(cctx, className, decl, entry.item.annotations, methodDefRow)
   rows.field = fieldDefRow
   rows.method = methodDefRow
 }
@@ -3275,13 +3208,8 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   // Collect IExternType names so auto-FFI call interception can resolve them.
   scanExternTypesMsil(cctx, file)
 
-  // Seed the bundle-stable pre-scan type registries for this package BEFORE
-  // any item is counted, so `countSmFieldsMsil`'s receiver typing does not
-  // depend on the source order of record/interface items vs the async
-  // functions that reference them (single-file builds have no bundle-wide
-  // pre-seed; on the project path this is an idempotent duplicate of the
-  // `preSeedBundleAsyncRetTypesMsil` seeding).
-  pbSeedTypeInfoItemsMsil(cctx, pkgName, file.items)
+  val plan = planPackageMsil(file, pkgName)
+  cctx.packagePlans.add(pkgName, plan)
 
   // Resume row numbering from where the previous package's pre-scan left off
   // (#1183 — multi-package compilation).  For a single-package compile via
@@ -3295,9 +3223,8 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   // then be recognised as literal without a .cctor row (#1508).
   val constEnv: Map[String, Bool] = newMap()
   var hasValCctor = false
-  var pi = 0
-  while pi < file.items.count {
-    match file.items[pi].kind {
+  for entry in plan {
+    match entry.item.kind {
       case IConst(decl) -> {
         val isLit = isLiteralI4ExprMsilWithEnv(decl.init, constEnv)
         if not isLit {
@@ -3311,7 +3238,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // would otherwise classify as a literal (no .cctor).  Force isLit=false so
         // the .cctor MethodDef row is reserved and the field is registered as a
         // static-val slot (#2972).
-        val isAsyncLocal0 = hasAnnotationMsil(file.items[pi].annotations, "asyncLocal")
+        val isAsyncLocal0 = hasAnnotationMsil(entry.item.annotations, "asyncLocal")
         val isLit = if isAsyncLocal0 { false } else { isLiteralI4ExprMsilWithEnv(decl.init, constEnv) }
         if not isLit {
           hasValCctor = true
@@ -3327,7 +3254,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
       case _ -> {
       }
     }
-    pi = pi + 1
   }
 
   // Pass 1: source-order scan for non-IFunc items that emit MethodDef rows.
@@ -3403,38 +3329,20 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
     ipi = ipi + 1
   }
 
-  // Pre-pass 0: seed funcRetTypes with a Task placeholder for every async SM
-  // function so that countSmFieldsMsil (called inline in Pass 1) can resolve
-  // same-package awaiter types via isTaskTypeMsil.  Pass 2 always overwrites
-  // these placeholders with the correct Task / Task<T> type once
-  // enumTypeNames is fully populated.  This is redundant with (but harmless
-  // alongside) `preSeedBundleAsyncRetTypesMsil` — a bundle-wide caller runs
-  // that once, before ANY package's addPackageTokens, to also cover an
-  // `await` of a function declared in a LATER package (#5177); this
-  // per-file pass is what a single-file compile (with no bundle-wide caller)
-  // still relies on.
-  var pp0 = 0
-  while pp0 < file.items.count {
-    match file.items[pp0].kind {
-      case IFunc(decl) -> seedAsyncFuncRetTypePlaceholderMsil(cctx, pkgName, pkgName, decl)
-      case _ -> {
-      }
+  for entry in plan {
+    if entry.host {
+      continue
     }
-    pp0 = pp0 + 1
-  }
-
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
+    match entry.item.kind {
       case IRecord(decl) -> {
         val rows = RowCursorMsil(field = fieldDefRow, method = methodDefRow)
-        reserveRecordRowsMsil(cctx, pkgName, decl, file.items[i].annotations, implRows, rows)
+        reserveRecordRowsMsil(cctx, pkgName, decl, entry, implRows, rows)
         fieldDefRow = rows.field
         methodDefRow = rows.method
       }
       case IExposedRec(decl) -> {
         val rows = RowCursorMsil(field = fieldDefRow, method = methodDefRow)
-        reserveRecordRowsMsil(cctx, pkgName, decl, file.items[i].annotations, implRows, rows)
+        reserveRecordRowsMsil(cctx, pkgName, decl, entry, implRows, rows)
         fieldDefRow = rows.field
         methodDefRow = rows.method
       }
@@ -3602,8 +3510,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         if ifaceGenerics.count > 0 and not cctx.genericTypeArity.containsKey(ifaceName) {
           cctx.genericTypeArity.add(ifaceName, ifaceGenerics.count)
         }
-        var mi = 0
-        while mi < decl.members.count {
+        for mi in entry.methods {
           match decl.members[mi] {
             case IMSig(sig) -> {
               // Arity-qualified key; see IRecord RMFunc above.  Real-param
@@ -3647,10 +3554,8 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
               }
               methodDefRow = methodDefRow + 1
             }
-            case IMAssoc(_) -> {
-            }
+            case IMAssoc(_) -> panic("msil plan: interface method position of " + ifaceName + " is an associated type")
           }
-          mi = mi + 1
         }
       }
       case IOpaque(decl) -> {
@@ -3659,13 +3564,12 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // order (opaque FieldDef x N, then the opaque .ctor), or the CLR resolves
         // callvirt slots to the wrong MethodDef (#3046).
         if decl.hasBody {
-          val className = pkgName + "." + decl.name
+          val className = entry.owner
           // Opaque FieldDef rows, then the opaque .ctor.
           // Register opaque field tokens so same-package ldfld (e.g. via a
           // @projectionBoundary view field returning the raw opaque) resolves correctly.
-          var fi = 0
           var fpos = 0
-          while fi < decl.members.count {
+          for fi in entry.fields {
             match decl.members[fi] {
               case OMField(f2) -> {
                 val ofKey = className + "/" + f2.name
@@ -3701,10 +3605,8 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
                 fpos = fpos + 1
                 fieldDefRow = fieldDefRow + 1
               }
-              case OMInvariant(_) -> {
-              }
+              case OMInvariant(_) -> panic("msil plan: opaque field position of " + className + " is an invariant")
             }
-            fi = fi + 1
           }
           cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
           methodDefRow = methodDefRow + 1  // opaque .ctor
@@ -3732,9 +3634,8 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           cctx.genericTypeArity.add(className, protGenerics.count)
         }
         val protCtorParams: List[MsilType] = newList()
-        var fi = 0
         var fpos = 0
-        while fi < decl.members.count {
+        for fi in entry.fields {
           match decl.members[fi] {
             case PMField(pf) -> {
               val fieldTok = 0x04000000 + fieldDefRow
@@ -3793,18 +3694,15 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
               fpos = fpos + 1
               fieldDefRow = fieldDefRow + 1
             }
-            case _ -> {
-            }
+            case _ -> panic("msil plan: protected field position of " + className + " is not a field")
           }
-          fi = fi + 1
         }
         if protGenerics.count > 0 and not cctx.genericCtorParams.containsKey(className) {
           cctx.genericCtorParams.add(className, protCtorParams)
         }
         cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
         methodDefRow = methodDefRow + 1
-        var mi = 0
-        while mi < decl.members.count {
+        for mi in entry.methods {
           match decl.members[mi] {
             case PMEntry(ed) -> {
               val pmKey = className + "/" + ed.name
@@ -3836,10 +3734,8 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
               }
               methodDefRow = methodDefRow + 1
             }
-            case _ -> {
-            }
+            case _ -> panic("msil plan: protected method position of " + className + " is not a method")
           }
-          mi = mi + 1
         }
       }
       // IDistinctType: lowerMDistinctType synthesises a sealed type with one
@@ -3918,8 +3814,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
       case IConfig(decl) -> {
         // Config block: N FieldDef rows (one per field) + 1 MethodDef row (.cctor),
         // emitted as MPConfig before MPFuncs so the row budget matches source order.
-        var cfi = 0
-        while cfi < decl.fields.count {
+        for cfi in entry.fields {
           val cfKey = configFieldKeyMsil(pkgName, decl.name, decl.fields[cfi].name)
           val fieldTok = 0x04000000 + fieldDefRow
           if not cctx.configFieldTokens.containsKey(cfKey) {
@@ -3930,12 +3825,9 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
             cctx.configFieldMsilTypes.add(cfKey, cfTy)
           }
           fieldDefRow = fieldDefRow + 1
-          cfi = cfi + 1
         }
-        // .cctor is emitted only when the block has at least one field.
-        if decl.fields.count > 0 {
-          methodDefRow = methodDefRow + 1
-        }
+        // .cctor
+        methodDefRow = methodDefRow + 1
       }
       // lowerMEnum: one `value__` FieldDef + one static literal FieldDef per
       // case; no MethodDef rows.  Without this arm every FieldDef token
@@ -3949,24 +3841,22 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         registerEnumDeclMsil(cctx, pkgName, decl)
         fieldDefRow = fieldDefRow + 1 + decl.cases.count
       }
-      case IFunc(decl) -> {
-        // The state-machine and generator classes of plain `async` functions follow every package's rows (`drainDeferredClassItemsMsil`),
-        // so they take no FieldDef or MethodDef row here: only the kickoff does, below, as any function.
-      }
-      // IRangeType, IImpl, IConst, IVal: no FieldDef rows in the TypeDef section.
+      // The state-machine and generator classes of plain `async` functions follow every package's rows
+      // (`drainDeferredClassItemsMsil`), so a function takes only its kickoff's row, with the host class's below.
       case _ -> {
       }
     }
-    i = i + 1
   }
 
   // Pass 1b: MPFuncs static fields — IConst and non-literal IVal items emit
   // FieldDef rows into the host class (after all type FieldDef rows from Pass 1).
   // Record the token for each non-literal IVal (and non-literal IConst) so
   // `EPath` can emit `ldsfld` (#1508: non-Int constants need ldsfld, not ldc.i4).
-  var pv = 0
-  while pv < file.items.count {
-    match file.items[pv].kind {
+  for entry in plan {
+    if not entry.host {
+      continue
+    }
+    match entry.item.kind {
       case IConst(decl) -> {
         val isLit = isLiteralI4ExprMsilWithEnv(decl.init, constEnv)
         if isLiteralI4ExprMsil(decl.init) {
@@ -4005,7 +3895,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         val valName = match decl.pattern.kind { case PBinding(n, _) -> n; case _ -> "__val_" + toString(fieldDefRow) }
         // @asyncLocal: unit-literal init must not suppress the field token (same
         // reasoning as the first pre-scan above — see isAsyncLocal0 comment).
-        val isAsyncLocalPv = hasAnnotationMsil(file.items[pv].annotations, "asyncLocal")
+        val isAsyncLocalPv = hasAnnotationMsil(entry.item.annotations, "asyncLocal")
         val isLit = if isAsyncLocalPv { false } else { isLiteralI4ExprMsilWithEnv(decl.init, constEnv) }
         if isLit {
           registerLiteralConstMsil(cctx, pkgName, valName, decl.init)
@@ -4031,21 +3921,18 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // expose order — `lowerWireMsil` appends the matching MStaticField
         // entries at the same item position, so the rows line up.
         val wireExposes = wireExposedNamesMsil(decl)
-        var wei = 0
-        while wei < wireExposes.count {
+        for wei in entry.fields {
           val wKey = pkgName + "." + decl.name + "/" + wireExposes[wei]
           if not cctx.wireFieldTokens.containsKey(wKey) {
             cctx.wireFieldTokens.add(wKey, 0x04000000 + fieldDefRow)
             cctx.wireFieldMsilTypes.add(wKey, headerWireMsil(cctx, pkgName, decl.name, wireExposes[wei]))
           }
           fieldDefRow = fieldDefRow + 1
-          wei = wei + 1
         }
       }
       case _ -> {
       }
     }
-    pv = pv + 1
   }
   // Pass 2: MPFuncs — optional .cctor then IFunc items (in source order).
   // Note: SM and generator class MethodDef rows are now counted inline in
@@ -4057,9 +3944,11 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   if hasValCctor {
     methodDefRow = methodDefRow + 1
   }
-  var j = 0
-  while j < file.items.count {
-    match file.items[j].kind {
+  for entry in plan {
+    if not entry.host {
+      continue
+    }
+    match entry.item.kind {
       case IFunc(decl) -> {
         // FQN-keyed for #1183 Phase 2 — cross-package call sites resolve via
         // `<pkg>.<func>` so multiple packages can co-exist in one cctx without
@@ -4071,16 +3960,11 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // Arity-qualified key (#1536) so same-name overloads don't collide on the bare FQN; bare FQN kept as a first-wins alias.
         val arityKey = fqn + "/" + toString(decl.params.count)
         val funcTok = 0x06000000 + methodDefRow
-        // A lambda hosted by a generic closure class (#8284) is a method of
-        // that class, not of the package class: it takes no row here.
-        val closureHost = closureHostGenericsMsil(decl.annotations)
-        if closureHost.count == 0 {
-          if not cctx.funcTokens.containsKey(arityKey) {
-            cctx.funcTokens.add(arityKey, funcTok)
-          }
-          if not cctx.funcTokens.containsKey(fqn) {
-            cctx.funcTokens.add(fqn, funcTok)
-          }
+        if not cctx.funcTokens.containsKey(arityKey) {
+          cctx.funcTokens.add(arityKey, funcTok)
+        }
+        if not cctx.funcTokens.containsKey(fqn) {
+          cctx.funcTokens.add(fqn, funcTok)
         }
         // Record the first `main()` we see as the bundle entry point.  Later
         // packages' `main()` (if any) are recorded as regular functions but
@@ -4143,18 +4027,10 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
         }
         // Mirror funcTokens' arity-qualified key + bare alias so the call site's lookup picks the matching overload's return type.
-        // SM functions always overwrite the pre-pass 0 Task placeholder with the
-        // correct Task/Task<T> now that enumTypeNames is fully populated.
-        if isSm or not cctx.funcRetTypes.containsKey(arityKey) {
-          if cctx.funcRetTypes.containsKey(arityKey) {
-            cctx.funcRetTypes.remove(arityKey)
-          }
+        if not cctx.funcRetTypes.containsKey(arityKey) {
           cctx.funcRetTypes.add(arityKey, retTy)
         }
-        if isSm or not cctx.funcRetTypes.containsKey(fqn) {
-          if cctx.funcRetTypes.containsKey(fqn) {
-            cctx.funcRetTypes.remove(fqn)
-          }
+        if not cctx.funcRetTypes.containsKey(fqn) {
           cctx.funcRetTypes.add(fqn, retTy)
         }
         // Record the declared parameter MsilTypes so call sites can thread an
@@ -4186,9 +4062,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         if not cctx.funcParamTypes.containsKey(fqn) {
           cctx.funcParamTypes.add(fqn, paramTys)
         }
-        if closureHost.count == 0 {
-          methodDefRow = methodDefRow + 1
-        }
+        methodDefRow = methodDefRow + 1
       }
       // IWire emits `<Wire>_bootstrap` plus one `<Wire>_<name>` accessor per
       // exposed binding in MPFuncs (#5021).  Reserve the MethodDef rows in
@@ -4223,8 +4097,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         )
         methodDefRow = methodDefRow + 1
         val wireExposes = wireExposedNamesMsil(decl)
-        var wei = 0
-        while wei < wireExposes.count {
+        for wei in entry.methods {
           val accTys: List[MsilType] = newList()
           val accModes: List[ParamMode] = newList()
           registerWireStaticMsil(
@@ -4239,13 +4112,11 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
             accModes
           )
           methodDefRow = methodDefRow + 1
-          wei = wei + 1
         }
       }
       case _ -> {
       }
     }
-    j = j + 1
   }
 
   // Sync the persistent counters so a follow-up `addPackageTokens` call
@@ -18523,15 +18394,14 @@ func opaqueRecordFieldFlagsMsil(cctx: in CodegenCtx, rec: in MRecord): MRecord {
   )
 }
 
-pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, pkgName: in String): MRecord {
-  val className = pkgName + "." + decl.name
+pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, entry: in PlanEntryMsil, pkgName: in String): MRecord {
+  val className = entry.owner
   val generics = genericNamesOf(decl.generics)
 
   val fields: List[MField] = newList()
   val methods: List[MFunc] = newList()
-  var i = 0
-  while i < decl.members.count {
-    match decl.members[i] {
+  for fi in entry.fields {
+    match decl.members[fi] {
       case RMField(f) -> {
         // ECMA-335 §II.23.1.5: 0x0006 = Public, 0x0001 = Private,
         // 0x0000 = PrivateScope.  Previous code used 0x0001 (Private,
@@ -18571,6 +18441,11 @@ pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, pkgName: in S
           )
         )
       }
+      case _ -> panic("msil plan: record field position " + toString(fi) + " of " + className + " is not a field")
+    }
+  }
+  for mi in entry.methods {
+    match decl.members[mi] {
       case RMFunc(fn) -> {
         // D037 in-body method — emit exactly one MethodDef per member here,
         // in member order, matching `addPackageTokens`' row budget (#4947).
@@ -18579,10 +18454,8 @@ pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, pkgName: in S
         val astMethod = lowerRecordMethodHeaderMsil(cctx, fn, pkgName, msig)
         methods.add(tirTryRecordMethodMsil(cctx, fn, pkgName, className, generics, astMethod))
       }
-      case _ -> {
-      }
+      case _ -> panic("msil plan: record method position " + toString(mi) + " of " + className + " is not a method")
     }
-    i = i + 1
   }
 
   MRecord(
@@ -19546,11 +19419,12 @@ func protectedEntryHeaderMsil(
 func lowerProtectedMsil(
   cctx: in CodegenCtx,
   decl: in ProtectedTypeDecl,
+  entry: in PlanEntryMsil,
   pkgName: in String,
   items: in List[MPackageItem],
   fns: in List[MFunc],
 ): Unit {
-  val typeFqn = pkgName + "." + decl.name
+  val typeFqn = entry.owner
   // A generic protected type (#7830) is a reified generic class: `T` in its
   // fields and member signatures is the class's `!n`, and `self` is the open
   // self-instantiation, as for a generic record (`lowerRecordMsil`).
@@ -19593,13 +19467,10 @@ func lowerProtectedMsil(
     pulseAllTok = protectedMonitorTokenMsil(cctx, "PulseAll"),
     notify = protectedHasBarrierMsil(members)
   )
-  var mi = 0
-  var fieldPos = 0
-  while mi < members.count {
-    match members[mi] {
+  for fi in entry.fields {
+    match members[fi] {
       case PMField(pf) -> {
-        val fieldTy = headerFieldMsil(cctx, pkgName, decl.name, -1, fieldPos)
-        fieldPos = fieldPos + 1
+        val fieldTy = headerFieldMsil(cctx, pkgName, decl.name, -1, recFields.count)
         match pf {
           case PFVar(name, _, _, _, _, _) -> {
             recFields.add(MField(flags = FDA_PUBLIC, name = name, fieldType = fieldTy))
@@ -19612,6 +19483,11 @@ func lowerProtectedMsil(
           }
         }
       }
+      case _ -> panic("msil plan: protected field position of " + typeFqn + " is not a field")
+    }
+  }
+  for mi in entry.methods {
+    match members[mi] {
       case PMEntry(ed) -> {
         // Entry method: acquires Monitor(this) before the body and releases it in
         // a finally handler so the lock is released on any exit path.
@@ -19657,10 +19533,8 @@ func lowerProtectedMsil(
           )
         )
       }
-      case PMInvariant(_) -> {
-      }
+      case _ -> panic("msil plan: protected method position of " + typeFqn + " is not a method")
     }
-    mi = mi + 1
   }
 
   items.add(
@@ -19823,27 +19697,6 @@ func nameListContains(xs: in List[String], nm: in String): Bool {
     i = i + 1
   }
   false
-}
-
-// The annotation marking a lifted lambda as hosted by a generic closure
-// class (#8284): its arguments name the type parameters the class declares.
-func closureHostAnnotationNameMsil(): String = "__lyric_closure_host"
-
-// The type parameters a lifted lambda is hosted over (`withClosureHostMsil`),
-// or an empty list for a lambda hosted by the package class.
-func closureHostGenericsMsil(anns: in List[Annotation]): List[String] {
-  val names: List[String] = newList()
-  for a in anns {
-    if a.name.segments.count == 1 and a.name.segments[0] == closureHostAnnotationNameMsil() {
-      for arg in a.args {
-        match arg {
-          case ALiteral(v, _) -> match v { case AVString(str, _) -> names.add(str); case _ -> () }
-          case _ -> ()
-        }
-      }
-    }
-  }
-  names
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -23090,20 +22943,23 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
   // user's code, not from deep inside method-body lowering.
   validateExternImplConformanceMsil(cctx, weavedFile, pkgName)
 
-  var i = 0
-  while i < weavedFile.items.count {
-    val item = weavedFile.items[i]
+  val plan = match mapGet(cctx.packagePlans, pkgName) {
+    case Some(p) -> p
+    case None -> panic("codegenMPackage: addPackageTokens has not planned package " + pkgName)
+  }
+  for entry in plan {
+    val item = entry.item
     match item.kind {
       case IRecord(decl) -> {
-        val baseRec = opaqueRecordFieldFlagsMsil(cctx, lowerRecordMsil(cctx, decl, pkgName))
-        val rec0 = injectImplMethodsIntoRecord(cctx, baseRec, pkgName + "." + decl.name)
-        val rec = appendDeriveOverridesMsil(cctx, rec0, pkgName + "." + decl.name, decl, item.annotations)
+        val baseRec = opaqueRecordFieldFlagsMsil(cctx, lowerRecordMsil(cctx, decl, entry, pkgName))
+        val rec0 = injectImplMethodsIntoRecord(cctx, baseRec, entry.owner)
+        val rec = appendDeriveOverridesMsil(cctx, rec0, entry.owner, decl, item.annotations)
         items.add(MPRecord(rec = rec))
       }
       case IExposedRec(decl) -> {
-        val baseRec = lowerRecordMsil(cctx, decl, pkgName)
-        val rec0 = injectImplMethodsIntoRecord(cctx, baseRec, pkgName + "." + decl.name)
-        val rec = appendDeriveOverridesMsil(cctx, rec0, pkgName + "." + decl.name, decl, item.annotations)
+        val baseRec = lowerRecordMsil(cctx, decl, entry, pkgName)
+        val rec0 = injectImplMethodsIntoRecord(cctx, baseRec, entry.owner)
+        val rec = appendDeriveOverridesMsil(cctx, rec0, entry.owner, decl, item.annotations)
         items.add(MPRecord(rec = rec))
       }
       case IFunc(decl) -> {
@@ -23323,8 +23179,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
         val ifaceMembers: List[MIfaceItem] = newList()
         val ifaceFqn = pkgName + "." + decl.name
         val ifaceGenerics = genericNamesOf(decl.generics)
-        var mi = 0
-        while mi < decl.members.count {
+        for mi in entry.methods {
           match decl.members[mi] {
             case IMSig(sig) -> {
               // The receiver (an explicit `self` param, when declared) is the
@@ -23367,10 +23222,8 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
                 )
               )
             }
-            case IMAssoc(_) -> {
-            }
+            case IMAssoc(_) -> panic("msil plan: interface method position of " + ifaceFqn + " is an associated type")
           }
-          mi = mi + 1
         }
         items.add(
           MPInterface(
@@ -23378,27 +23231,18 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           )
         )
       }
-      case IImpl(_) -> {
-        // Handled by the `collectImplEntriesMsil` pre-pass above; both the
-        // record-method injection and the InterfaceImpl/MethodImpl emission
-        // happen elsewhere in this function so the source-order arm is a
-        // no-op (#878).
-      }
       case IOpaque(decl) -> {
         // Band-2 #853: opaque type.
         if decl.hasBody {
           val oFields: List[MField] = newList()
-          var fi = 0
-          while fi < decl.members.count {
+          for fi in entry.fields {
             match decl.members[fi] {
               case OMField(f) -> {
                 val oTy = headerFieldMsil(cctx, pkgName, decl.name, -1, oFields.count)
                 oFields.add(MField(flags = FDA_PRIVATE, name = f.name, fieldType = oTy))
               }
-              case OMInvariant(_) -> {
-              }
+              case OMInvariant(_) -> panic("msil plan: opaque field position of " + entry.owner + " is an invariant")
             }
-            fi = fi + 1
           }
           val oMethods: List[MFunc] = newList()
           for implEntry in cctx.implEntries {
@@ -23422,22 +23266,12 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
       }
       case IProtected(decl) -> {
         // Band-2 #855: protected type — Monitor-based locking.
-        lowerProtectedMsil(cctx, decl, pkgName, items, fns)
+        lowerProtectedMsil(cctx, decl, entry, pkgName, items, fns)
       }
       case IWire(decl) -> {
         // Band-2 #855 / #5021: wire block — bootstrap + accessor ABI on the
         // package host class, with one static field per exposed binding.
         lowerWireMsil(cctx, decl, pkgName, items, fns, staticFields)
-      }
-      case IAspect(_) -> {
-      }  // consumed by weaveAspectsMsil above
-      case ITypeAlias(_) -> {
-      }
-      case IScopeKind(_) -> {
-      }
-      case IExtern(_) -> {
-      }
-      case IExternType(_) -> {
       }
       case IExternFunc(decl) -> {
         // `Lyric.Pipeline.pipeCBindingsToFuncs` turned every `@library` extern func into
@@ -23448,20 +23282,13 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           "extern func '" + decl.name + "' names no C library; add @library(\"name\") to bind it on --target dotnet (T0149)"
         )
       }
-      case ITest(_) -> {
-      }
-      case IProperty(_) -> {
-      }
-      case IFixture(_) -> {
-      }
       case IConfig(decl) -> {
         // Build an MPConfig item for each non-empty config block.  The field tokens
         // were pre-allocated by addPackageTokens (Pass 1, IConfig arm) so each
         // field's 0x04000000|row is already in cctx.configFieldTokens.
         if decl.fields.count > 0 {
           val cfieldsList: List[MConfigField] = newList()
-          var cfi = 0
-          while cfi < decl.fields.count {
+          for cfi in entry.fields {
             val cf = decl.fields[cfi]
             val envVarName = deriveConfigEnvVarName(pkgName, decl.name, cf.name)
             val envVarTok = ctxInternUs(cctx.lctx, envVarName)
@@ -23543,7 +23370,6 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
                 rangeMsgTok = rangeMsgTok
               )
             )
-            cfi = cfi + 1
           }
           items.add(
             MPConfig(
@@ -23577,10 +23403,9 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           )
         }
       }
-      case IError -> {
-      }
+      // Not in the plan (`planPackageMsil`).
+      case _ -> ()
     }
-    i = i + 1
   }
 
   // The `[LyricHidden]` attribute class precedes the functions it marks (D1205).
@@ -25870,17 +25695,6 @@ pub func registerStdlibArtifactTokens(cctx: in CodegenCtx, pkgs: in List[StdlibP
       }
     }
     pi2c = pi2c + 1
-  }
-  // Pass 3: seed the bundle-stable pre-scan type registries from every
-  // stdlib package (after type registration, so declared types resolve to
-  // their real TypeRefs), letting the async-SM await pre-scan type
-  // stdlib-classed receivers (`await response.bodyText()`, #5606 sibling
-  // fix) with identical contents at Pass-1 count time and Phase-B count
-  // time.
-  var pi3 = 0
-  while pi3 < pkgs.count {
-    pbSeedDepTypeInfoItemsMsil(cctx, pkgs[pi3].name, pkgs[pi3].items)
-    pi3 = pi3 + 1
   }
 }
 

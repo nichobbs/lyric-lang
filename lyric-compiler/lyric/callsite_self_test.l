@@ -315,3 +315,19 @@ test "a generic interface's entry is generic over the interface's and the method
   }
   assertEqualInt(pre.params.count, 5, "the parameters and the call site")
 }
+
+test "a match arm or block that binds no member name still gets the entry" {
+  val f = expandOf(
+    "package P\n\npub record R {\n  pub cap: Int\n}\n\npub interface I {\n  func run(self: in Self, n: in Int): Int\n}\n\nimpl I for R {\n  func run(self: in R, n: in Int): Int\n    requires: n <= cap and (match n { case other -> other > 0 }) and { val x = n\n      x > 0 }\n  {\n    n\n  }\n}\n"
+  )
+  assertEqualInt(requiresCount(funcNamed(f, implPreName("I", "R", "run"))), 1, "the added clause")
+}
+
+test "a block binding a member name keeps only the in-callee check" {
+  val f = expandOf(
+    "package P\n\npub record R {\n  pub cap: Int\n}\n\npub interface I {\n  func run(self: in Self, n: in Int): Int\n}\n\nimpl I for R {\n  func run(self: in R, n: in Int): Int\n    requires: n <= cap and { val cap = n\n      cap > 0 }\n  {\n    n\n  }\n}\n"
+  )
+  for name in names(f) {
+    assertFalse(name.startsWith(implPrePrefix), name + " should not exist")
+  }
+}

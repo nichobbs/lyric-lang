@@ -91,6 +91,15 @@ for t in "${targets[@]}"; do
   if [ "$t" != "native" ] && ! "$lyric_bin" build --manifest "$work/lib/lyric.toml" --target "$t" >"$work/lib.$t.log" 2>&1; then
     echo "FAIL: the library did not build on $t"; cat "$work/lib.$t.log"; fail=1; continue
   fi
+  # #10695: a library has no executable to link on native, and says so before clang is run.
+  if [ "$t" = "native" ]; then
+    if "$lyric_bin" build --manifest "$work/lib/lyric.toml" --target native >"$work/lib.native.log" 2>&1 \
+      || ! grep -q 'error\[N0038\]' "$work/lib.native.log"; then
+      echo "FAIL: building a library with no main on native did not report N0038"; cat "$work/lib.native.log"; fail=1
+    else
+      echo "PASS: a library with no main on native reports N0038"
+    fi
+  fi
   out="$("$lyric_bin" run --manifest "$work/app/lyric.toml" --target "$t" 2>&1)"
   if [ "$(echo "$out" | tail -1)" != "hello ann" ]; then
     echo "FAIL: impl of a re-exported interface on $t: expected 'hello ann', got:"; echo "$out"; fail=1

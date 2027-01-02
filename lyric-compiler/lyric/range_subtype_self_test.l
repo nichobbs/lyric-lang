@@ -229,7 +229,7 @@ test "isOk/isErr over a second range subtype specialise independently (#5841)" {
 // `typechecker_checker.l`): `Byte`, `UInt`, `ULong`, `Float`, and a NAMED
 // (not just inline) `Double`.  The original #5956 landing only exercised
 // `Int`/`Long`/inline-`Double` — the JVM backend's range-bound fold
-// (`Jvm.Codegen.mkJvmDistinctRanged`) miscategorised `Float` as an integer
+// (`Jvm.Codegen.mkJvmDistinctTypeIR`) miscategorised `Float` as an integer
 // bound (`isFloatInner` matched only `JDouble`), producing unverifiable
 // bytecode (a `fload`-loaded 32-bit float argument compared via plain `int`
 // opcodes), and had NO representation at all for `UInt`/`ULong`

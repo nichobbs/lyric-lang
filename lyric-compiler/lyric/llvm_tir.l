@@ -7769,8 +7769,7 @@ func lowerWrapping(c: in LCtx, name: in String, ins: in List[TExpr]): Option[Val
 }
 
 /// The numeric conversions between `Int`, `Long`, `Byte` and `Double` whose semantics do not depend
-/// on more than the source type (`UInt`, `ULong`, `Nat`, `Char` and `Float` sources stay on the AST
-/// path): widening is sign- or zero-extending by the source's signedness, narrowing truncates,
+/// on more than the source type: widening is sign- or zero-extending by the source's signedness, narrowing truncates,
 /// `Double` to an integer is `fptosi`.
 func lowerNumericConversion(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int): Option[Val] {
   val dot = match Str.indexOf(name, ".") { case Some(i) -> i; case None -> return None }
@@ -7785,9 +7784,10 @@ func lowerNumericConversion(c: in LCtx, name: in String, ins: in List[TExpr], li
   if ins.count != 1 {
     return None
   }
-  // The contract elaborator rewrites these three into a checked or corrected block on the AST (D278,
-  // always on); TIR does not carry that rewrite until phase 3c, so the function stays on the AST path.
-  if from == "ULong" and (method == "toLong" or method == "toDouble" or method == "toFloat") {
+  // `Lyric.Tir.Unsigned` (D508) rewrote the checked `toLong` and the corrected `toDouble` and `toFloat` on a
+  // `ULong` into blocks; a `ULong.toLong` still here is the bit-pattern read of a distinct or range type over
+  // `ULong`, a plain reinterpretation.  An unrewritten `toDouble` or `toFloat` is refused.
+  if from == "ULong" and (method == "toDouble" or method == "toFloat") {
     return None
   }
   // Everything that returns None is settled before the operand is lowered: the caller lowers it again,
@@ -7841,9 +7841,6 @@ func lowerNumericConversion(c: in LCtx, name: in String, ins: in List[TExpr], li
       val d = tmp(c)
       c.insns.add(NFPTrunc(dest = d, value = v.value))
       return Some(value = Val(ty = NFloat, value = NLocal(name = d)))
-    }
-    if from == "ULong" {
-      return None
     }
     // A `UInt` is zero-extended to 64 bits first, so the signed conversion reads its unsigned value.
     val src = if from == "UInt" { zextTo(c, v, NI64) } else if bitsOf(v.ty) == 8 { zextTo(c, v, NI32) } else { v }
