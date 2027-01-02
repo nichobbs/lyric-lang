@@ -719,6 +719,24 @@ func rewriteRestored(
     case Some(p) -> p
     case None -> return e
   }
+  // A consumer specialises a generic from its carried body, and the private body entry would skip the checks of the
+  // public boundary, so a generic function is called itself, after the precondition entry.  Without an entry the
+  // consumer can specialise, the call stays as it is and the function's own refusal names it.
+  if typeArgs.count > 0 {
+    val found = match defPathKeyOf(it, pre.sym) {
+      case Some(key) -> match readCarriedBodyForConsumer(restored.dep, restored.cache, key, it) {
+        case CarriedFound(_) -> true
+        case _ -> false
+      }
+      case None -> false
+    }
+    if not found {
+      return e
+    }
+    val (stmts, reads) = checkedArgs(c, e, args, pre.sym, typeArgs)
+    addUsed(c, pre)
+    return rewrittenCall(c, e, stmts, Direct(sym = sym, typeArgs = typeArgs), reads)
+  }
   val body = match restoredEntry(it, restored, pkg, bodyName(name), typeParamCount, params, ret, false) {
     case Some(b) -> b
     case None -> return e
