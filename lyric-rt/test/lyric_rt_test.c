@@ -4537,6 +4537,11 @@ int main(void) {
     test_process_sync_timeout_setsid_escapee();
 #endif
 #if LYRIC_TEST_POSIX
+    for (int it = 0; it < 3000 && failures == 0; it++) {
+        test_process_op_stdin();
+        test_process_stdin_large_no_deadlock();
+        if (it % 500 == 0) fprintf(stderr, "stress iteration %d\n", it);
+    }
     test_process_op_stdin();
 #endif
 #if LYRIC_TEST_POSIX
