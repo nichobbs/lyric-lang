@@ -1534,7 +1534,7 @@ async func handleTransfer(req: TransferRequest): HttpResponse {
 - `x.toOption()` converts it explicitly, so that `val o = x.toOption()` needs no annotation.
 - `x ?? fallback` yields the value, or `fallback` when it is null.
 
-A printed value that holds a `T?` (a record field, an element) renders it as the `Option[T]` it converts to, `Some(v)` or `None`.
+A printed value that holds a `T?` (a record field, an element) renders it as the `Option[T]` it converts to, `Some(v)` or `None`. `==`/`!=` on a value that holds one (a record field, a union payload, a tuple or `List` element) compares it the same way: two nulls are equal, a null differs from any value, and two values compare as `T` does (#10732). Only a bare `T?` operand is **T0276**.
 
 Every other use of a `T?` (a `case` pattern, `?`, a member or method, `==`/`!=`, `println`, `toString`, concatenation, interpolation) is **T0276**. On `--target native`, `T` must be a reference type (`String?`): a nullable scalar such as `Int?` is not lowered yet, and the build says so (N0007, nichobbs/lyric-lang#10629).
 
