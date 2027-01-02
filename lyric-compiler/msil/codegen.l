@@ -15579,7 +15579,6 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         keyOf = unit.keyOf,
         contractsElaborated = unit.contractsElaborated,
         checkedArith = unit.checkedArith,
-        rangeSubjects = unit.rangeSubjects,
         records = records,
         valueClasses = valueClasses,
         valueClassRecs = valueClassRecs,

@@ -170,8 +170,6 @@ pub record TirLowerEnv {
   generators: Map[Int, Bool] = newMap()
   /// The classes and helpers the lowered functions of the package need, drained by the code generator after each function.
   emitted: TirEmitted = newTirEmitted()
-  /// The subject a failed range check names, by `Lex.spanKey` of the checked value's span (`PipelineOptions.rangeSubjectsOut`).
-  rangeSubjects: Map[String, String] = newMap()
   /// The closed instances of generics the unit's functions need from the typed IR (shared with the census): `closedInstanceFallback`.
   demanded: Map[Int, Bool] = newMap()
   /// The instances that have a body to emit and no type parameters left, by symbol id.
@@ -265,8 +263,6 @@ pub record TirUnitInput {
   /// Whether `+`, `-`, `*` and unary `-` on `Int`, `Long`, `UInt` and `ULong` panic on overflow (D163: a user package
   /// not marked as wrapping); false wraps (the standard library).
   checkedArith: Bool
-  /// See `TirLowerEnv.rangeSubjects`.
-  rangeSubjects: Map[String, String] = newMap()
   /// Every record type `Tir.Mono` made at a layout-divergent argument in the build (D1525), the same list for every unit: the unit that is
   /// its `home` emits the class and the members of its `impl` blocks, and every unit names the class from it (`typeInstClassName`).
   typeInsts: List[TirTypeInstIn] = newList()
@@ -714,7 +710,6 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     lookups = instLookups,
     overloadedFns = overloadedFns,
     generators = generatorsOf(unit),
-    rangeSubjects = unit.rangeSubjects,
     declared = declared,
     demanded = unit.census.demandedInstances,
     bodiedInstances = bodiedInstancesOf(unit),
@@ -1813,8 +1808,6 @@ record LCtx {
   /// The `Unit` locals, by local id.  A `Unit` is a value on the AST path (D271); here it has no slot and nothing to read:
   /// the initializer and each assignment are lowered for their effects, a read leaves nothing, as every `Unit` expression.
   unitLocals: Map[Int, Bool] = newMap()
-  /// The span of the assignment being lowered, under key 0: the subject a range check of a compound assignment's result names.
-  assignSpan: Map[Int, Span] = newMap()
   /// The name of each `var` and parameter of the function, by local id (`declaredLocalNames`): a compound assignment to a range-typed local
   /// names it in the violation message.
   localNames: Map[Int, String] = newMap()
@@ -9584,13 +9577,7 @@ func checkRangeOfStore(c: in LCtx, placeTy: in Ty): Unit {
       }
       val slot = allocTemp(c, jt)
       emitStore(c, slot, jt)
-      val subject = match mapGet(c.assignSubject, 0) {
-        case Some(s) -> s
-        case None -> match mapGet(c.assignSpan, 0) {
-          case Some(sp) -> rangeSubjectOf(c, sp)
-          case None -> "value"
-        }
-      }
+      val subject = match mapGet(c.assignSubject, 0) { case Some(s) -> s; case None -> "value" }
       val message = "RangeViolated: " + subject + " must be in " + rangeTextOf(c, placeTy)
       if isFloatingPrim(u) {
         emitFloatRangeGuard(c, slot, jt, loF, hiF, inclusive, message)
@@ -9850,41 +9837,6 @@ func wrapAsHostLambda(c: in LCtx, ifaceBin: in String): Unit {
   emit(c, LInvokespecial(owner = adapterCls, name = "<init>", params = [lamTy], ret = JVoid))
 }
 
-/// The subject the checker recorded for the value at `sp`: the exact span, else the only recorded one inside it.
-func rangeSubjectOf(c: in LCtx, sp: in Span): String {
-  match mapGet(c.env.rangeSubjects, spanKey(sp)) {
-    case Some(s) -> return s
-    case None -> ()
-  }
-  var found = "value"
-  var n = 0
-  for k in mapKeys(c.env.rangeSubjects) {
-    match Str.indexOf(k, ":") {
-      case Some(i) -> match Parse.parseOptInt(Str.substring(k, 0, i)) {
-        case Some(lo) -> match Parse.parseOptInt(Str.substring(k, i + 1, k.length - i - 1)) {
-          case Some(hi) -> if lo >= sp.startPos.offset and hi <= sp.endPos.offset {
-            match mapGet(c.env.rangeSubjects, k) {
-              case Some(s) -> {
-                found = s
-                n = n + 1
-              }
-              case None -> ()
-            }
-          }
-          case None -> ()
-        }
-        case None -> ()
-      }
-      case None -> ()
-    }
-  }
-  if n == 1 {
-    found
-  } else {
-    "value"
-  }
-}
-
 /// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`, `Double range 0.0 ..= 1.0`.
 func rangeTypeText(c: in LCtx, u: in Ty, lo: in Option[Long], hi: in Option[Long], inclusive: in Bool): String {
   val loText = match lo { case Some(l) -> toString(l) + " "; case None -> "" }
@@ -10090,7 +10042,7 @@ func emitIntCompareUnsigned(c: in LCtx): Unit {
 
 /// `inner` checked against the inline range type of `e`: the value stays as it is when it lies in the range, else the
 /// panic names the subject the checker recorded and the range.
-func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
+func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr, recorded: in Option[String]): Unit {
   match e.ty {
     case TRefined(u, lo, hi, inclusive, loF, hiF) -> {
       val jt = match u {
@@ -10108,8 +10060,8 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
       lowerExpr(c, inner)
       val slot = allocTemp(c, jt)
       emitStore(c, slot, jt)
-      val subjectSpan = if c.env.rangeSubjects.containsKey(spanKey(e.span)) { e.span } else { inner.span }
-      val message = "RangeViolated: " + rangeSubjectOf(c, subjectSpan) + " must be in " + rangeTextOf(c, e.ty)
+      val subject = match recorded { case Some(s) -> s; case None -> "value" }
+      val message = "RangeViolated: " + subject + " must be in " + rangeTextOf(c, e.ty)
       if isFloatingPrim(u) {
         emitFloatRangeGuard(c, slot, jt, loF, hiF, inclusive, message)
       } else {
@@ -10315,7 +10267,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     case CvFromNever -> lowerExpr(c, inner)
     // An inline range type is its underlying scalar: the unrefine moves no bits.  A named distinct type is a wrapper class
     // on the JVM (`LDistinctType`), so its wrap and unwrap stay on the AST path.
-    case CvRangeCheck -> lowerRangeCheck(c, e, inner)
+    case CvRangeCheck(recorded) -> lowerRangeCheck(c, e, inner, recorded)
     // An unrefine moves no bits: the node and its operand must be the same JVM type, else the builder typed the node at a type the
     // operand's value does not have (`id.toLong() == 7` over a `Long`-backed distinct type), and the AST path keeps the function.
     case CvUnrefine -> {
@@ -10371,7 +10323,7 @@ func convKindName(k: in ConvKind): String {
     case CvWiden(_) -> "CvWiden"
     case CvWrapDistinct(_) -> "CvWrapDistinct"
     case CvUnwrapDistinct(_) -> "CvUnwrapDistinct"
-    case CvRangeCheck -> "CvRangeCheck"
+    case CvRangeCheck(_) -> "CvRangeCheck"
     case CvUnrefine -> "CvUnrefine"
     case CvUpcast(_) -> "CvUpcast"
     case CvBoxToHost(_) -> "CvBoxToHost"
@@ -12336,18 +12288,14 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     }
     case XAssign(place, op, value) -> {
       // A nested assignment in the value must not take over the subject the outer one's range check names.
-      val outer = mapGet(c.assignSpan, 0)
       val outerSubject = mapGet(c.assignSubject, 0)
-      val dropAssign = c.assignSpan.remove(0)
       val dropSubject = c.assignSubject.remove(0)
-      c.assignSpan.add(0, e.span)
-      lowerAssign(c, place, op, value)
-      val dropInner = c.assignSpan.remove(0)
-      val dropInnerSubject = c.assignSubject.remove(0)
-      match outer {
-        case Some(sp) -> c.assignSpan.add(0, sp)
+      match place.rangeSubject {
+        case Some(s) -> c.assignSubject.add(0, s)
         case None -> ()
       }
+      lowerAssign(c, place, op, value)
+      val dropInnerSubject = c.assignSubject.remove(0)
       match outerSubject {
         case Some(s) -> c.assignSubject.add(0, s)
         case None -> ()

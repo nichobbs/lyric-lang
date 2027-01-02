@@ -16,6 +16,7 @@ package Msil.TirLower
 
 import Std.Core
 import Std.Collections
+import Std.Console as Console
 import Std.String as Str
 import Std.Environment as Environment
 import Std.Parse as Parse
@@ -320,8 +321,8 @@ pub record TirLowerEnv {
   wireMember: (String) -> Option[TirCallee] = { k: String -> None }
   /// The token of the static field a wire stores an exposed binding to, by `<package>.<Wire>/<binding>`; 0 for a name with none (D1445).
   wireField: (String) -> Int = { k: String -> 0 }
-  /// See `TirUnitInput.rangeSubjects`.
-  rangeSubjects: Map[String, String] = newMap()
+  /// The subject `<function> result` of the checks at the value positions of a body's tail (`registerResultChecks`).
+  resultSubjects: Map[String, String] = newMap()
 }
 
 /// The runtime tokens a `for` over an async generator uses, in the AST lowering's protocol (`emitCollectionForMsil`): the generator
@@ -498,8 +499,6 @@ pub record TirUnitInput {
   checkedArith: Bool
   /// Each union's and enum's case symbols in declaration order, by the type's symbol id.
   cases: Map[Int, List[SymbolId]] = newMap()
-  /// The subject a failed range check names, by `Lex.spanKey` of the checked value's span (`PipelineOptions.rangeSubjectsOut`).
-  rangeSubjects: Map[String, String] = newMap()
   /// Whether each top-level function of the package is a hidden export, by `name/arity`: what `Lyric.Pipeline.pipeFunctionList` says (D1331).
   hiddenFns: Map[String, Bool] = newMap()
 }
@@ -1195,7 +1194,7 @@ func refinedHazard(fn: in TFnDecl, checksEntryAndResult: in Bool = false): Optio
             // a value of the range type already, keeps the AST path's check at every assignment.
             val checked = match op {
               case AkSet -> match value.kind {
-                case XConvert(k, _) -> match k { case CvRangeCheck -> true; case _ -> false }
+                case XConvert(k, _) -> match k { case CvRangeCheck(_) -> true; case _ -> false }
                 case _ -> false
               }
               // A compound one is guarded where it is lowered (`guardRefinedResult`), or refused there with this reason.
@@ -2299,12 +2298,9 @@ func requireSameTyOrLiteral(c: in LCtx, x: in TExpr, expected: in Ty, what: in S
 func lowerCallArg(c: in LCtx, v: in TExpr, ai: in Int): Unit {
   match v.kind {
     case XConvert(k, inner) -> match k {
-      case CvRangeCheck -> {
-        val sp = if c.env.rangeSubjects.containsKey(spanKey(v.span)) { v.span } else { inner.span }
-        match rangeSubjectOf(c, sp) {
-          case Some(_) -> lowerExprAhead(c, v, ai)
-          case None -> lowerExprAhead(c, inner, ai)
-        }
+      case CvRangeCheck(subject) -> match subject {
+        case Some(_) -> lowerExprAhead(c, v, ai)
+        case None -> lowerExprAhead(c, inner, ai)
       }
       case _ -> lowerExprAhead(c, v, ai)
     }
@@ -3171,7 +3167,7 @@ func emitCompoundTail(c: in LCtx, ty: in Ty, value: in TExpr, ahead: in Int, op:
 /// the values and the AST path checks no operand of one (a comparison with a literal outside the range is how a bound is tested).
 func withoutRangeCheck(x: in TExpr): TExpr {
   match x.kind {
-    case XConvert(k, inner) -> match k { case CvRangeCheck -> inner; case _ -> x }
+    case XConvert(k, inner) -> match k { case CvRangeCheck(_) -> inner; case _ -> x }
     case _ -> x
   }
 }
@@ -7422,7 +7418,7 @@ func convKindName(kind: in ConvKind): String {
     case CvWiden(_) -> "CvWiden"
     case CvWrapDistinct(_) -> "CvWrapDistinct"
     case CvUnwrapDistinct(_) -> "CvUnwrapDistinct"
-    case CvRangeCheck -> "CvRangeCheck"
+    case CvRangeCheck(_) -> "CvRangeCheck"
     case CvUnrefine -> "CvUnrefine"
     case CvUpcast(_) -> "CvUpcast"
     case CvBoxToHost(_) -> "CvBoxToHost"
@@ -7495,41 +7491,6 @@ func lowerTryFrom(c: in LCtx, e: in TExpr, vals: in List[TExpr]): Unit {
   emit(c, MCall(methodToken = d.tryFromTok))
 }
 
-/// The subject the checker recorded for the value at `sp`: the exact span, else the only recorded one inside it.
-func rangeSubjectOf(c: in LCtx, sp: in Span): Option[String] {
-  match mapGet(c.env.rangeSubjects, spanKey(sp)) {
-    case Some(s) -> return Some(value = s)
-    case None -> ()
-  }
-  var found = ""
-  var n = 0
-  for k in mapKeys(c.env.rangeSubjects) {
-    match Str.indexOf(k, ":") {
-      case Some(i) -> match Parse.parseOptInt(Str.substring(k, 0, i)) {
-        case Some(lo) -> match Parse.parseOptInt(Str.substring(k, i + 1, k.length - i - 1)) {
-          case Some(hi) -> if lo >= sp.startPos.offset and hi <= sp.endPos.offset {
-            match mapGet(c.env.rangeSubjects, k) {
-              case Some(s) -> {
-                found = s
-                n = n + 1
-              }
-              case None -> ()
-            }
-          }
-          case None -> ()
-        }
-        case None -> ()
-      }
-      case None -> ()
-    }
-  }
-  if n == 1 {
-    Some(value = found)
-  } else {
-    None
-  }
-}
-
 /// The function's name as a violation message names it (`Pkg.f`): its DefPath key without the parameter list, `::` as `.`.
 func rangeOwnerOf(c: in LCtx): String {
   val key = keyOfSym(c, c.fnSym)
@@ -7580,11 +7541,12 @@ func unsignedIntBits(v: in Long): Int {
 func lowerExprChecked(c: in LCtx, x: in TExpr, subject: in String): Unit {
   match x.kind {
     case XConvert(k, inner) -> match k {
-      case CvRangeCheck -> lowerRangeCheckAs(
+      case CvRangeCheck(recorded) -> lowerRangeCheckAs(
         c,
         x,
         inner,
-        Some(value = rangeOwnerOf(c) + " " + subject)
+        Some(value = rangeOwnerOf(c) + " " + subject),
+        recorded
       )
       case _ -> lowerExpr(c, x)
     }
@@ -7592,8 +7554,8 @@ func lowerExprChecked(c: in LCtx, x: in TExpr, subject: in String): Unit {
   }
 }
 
-func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
-  lowerRangeCheckAs(c, e, inner, None)
+func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr, recorded: in Option[String]): Unit {
+  lowerRangeCheckAs(c, e, inner, None, recorded)
 }
 
 /// The guard of an inline range type: the value in local `slot` (of the type `refinedTy`'s underlying `Int`, `Long`, `Double` or `Float`) lies in the
@@ -7663,7 +7625,9 @@ func emitRangeGuardOnSlot(c: in LCtx, slot: in Int, refinedTy: in Ty, subject: i
 /// (`known`) or the checker recorded for the value's span; a check with neither stays on the AST path, as does a refined `Long` or
 /// `Double` (its bounds are not recorded on the node).  A literal in range needs no check (out of range it is T0015).
 /// A refined `Int`'s bounds are `Int` literals, so the `toInt` conversions below do not truncate.
-func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Option[String]): Unit {
+func lowerRangeCheckAs(
+  c: in LCtx, e: in TExpr, inner: in TExpr, known: in Option[String], recorded: in Option[String]
+): Unit {
   match e.ty {
     case TRefined(u, lo, hi, inclusive, loF, hiF) -> {
       val kind = match u { case TPrim(k) -> k; case _ -> { fail(c, "a range check on " + showTy(c, u)); return } }
@@ -7713,16 +7677,13 @@ func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Optio
       }
       val subject = match known {
         case Some(s) -> s
-        case None -> match mapGet(c.env.rangeSubjects, resultCheckKey(c, e)) {
+        case None -> match mapGet(c.env.resultSubjects, resultCheckKey(c, e)) {
           case Some(s) -> s
-          case None -> {
-            val sp = if c.env.rangeSubjects.containsKey(spanKey(e.span)) { e.span } else { inner.span }
-            match rangeSubjectOf(c, sp) {
-              case Some(s) -> s
-              case None -> {
-                fail(c, "a range check at a position whose subject the checker does not record")
-                return
-              }
+          case None -> match recorded {
+            case Some(s) -> s
+            case None -> {
+              fail(c, "a range check at a position whose subject the checker does not record")
+              return
             }
           }
         }
@@ -7907,7 +7868,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
       case _ -> fail(c, "an unrefine of " + showTy(c, inner.ty))
     }
-    case CvRangeCheck -> lowerRangeCheck(c, e, inner)
+    case CvRangeCheck(recorded) -> lowerRangeCheck(c, e, inner, recorded)
     // A `Long` taken as a `Nat` (the argument of a `Nat`-backed `from`): checked as `.toNat()` is (D1355).
     case CvLongToNat -> {
       lowerExpr(c, inner)
@@ -8319,7 +8280,7 @@ func guardRefinedResult(c: in LCtx, placeTy: in Ty, subject: in Option[String]):
 /// `recv.f = value` and `recv.f op= value` on a field of a non-generic record: the receiver is evaluated once.
 func lowerFieldAssign(
   c: in LCtx,
-  sp: in Span,
+  subject: in Option[String],
   placeTy: in Ty,
   recv: in TExpr,
   f: in FieldRef,
@@ -8328,7 +8289,7 @@ func lowerFieldAssign(
 ): Unit {
   match c.env.externOf(f.owner.id) {
     case ExGenericRecord(g) -> {
-      lowerGenericRecordFieldSet(c, sp, placeTy, g, recv, f, op, value)
+      lowerGenericRecordFieldSet(c, subject, placeTy, g, recv, f, op, value)
       return
     }
     case _ -> ()
@@ -8336,7 +8297,7 @@ func lowerFieldAssign(
   // A field of a generic per-length class (`Slots__V2`, over `T`) is set as a field of a generic record.
   match perLengthGenericRecordOf(c, f.owner, recv.ty) {
     case Some(g) -> {
-      lowerGenericRecordFieldSet(c, sp, placeTy, g, recv, f, op, value)
+      lowerGenericRecordFieldSet(c, subject, placeTy, g, recv, f, op, value)
       return
     }
     case None -> ()
@@ -8380,7 +8341,7 @@ func lowerFieldAssign(
       if not emitCompoundTail(c, value.ty, value, 2, op) {
         return
       }
-      guardRefinedResult(c, placeTy, mapGet(c.env.rangeSubjects, spanKey(sp)))
+      guardRefinedResult(c, placeTy, subject)
       emit(c, MStfld(fieldToken = fld.token))
     }
   }
@@ -9591,7 +9552,7 @@ func lowerAssign(c: in LCtx, sp: in Span, place: in TPlace, op: in AssignKind, v
         }
       }
     }
-    case PlField(recv, f) -> lowerFieldAssign(c, sp, place.ty, recv, f, op, value)
+    case PlField(recv, f) -> lowerFieldAssign(c, place.rangeSubject, place.ty, recv, f, op, value)
     case PlIndex(recv, idx, how) -> lowerIndexAssign(c, place.ty, recv, idx, how, op, value)
     case _ -> fail(c, "an assignment to a place that is not a local, a field or a list or map element")
   }
@@ -11303,7 +11264,7 @@ func lowerGenericRecordConstruct(c: in LCtx, e: in TExpr, g: in TirGenericRecord
 /// A compound assignment reads the field first (D1364).
 func lowerGenericRecordFieldSet(
   c: in LCtx,
-  sp: in Span,
+  subject: in Option[String],
   placeTy: in Ty,
   g: in TirGenericRecord,
   recv: in TExpr,
@@ -11347,7 +11308,7 @@ func lowerGenericRecordFieldSet(
         return
       }
       // A range-typed field is checked after the operation, with the subject the checker recorded for the assignment.
-      guardRefinedResult(c, placeTy, mapGet(c.env.rangeSubjects, spanKey(sp)))
+      guardRefinedResult(c, placeTy, subject)
     }
   }
   emit(
@@ -13631,10 +13592,10 @@ func resultCheckKey(c: in LCtx, e: in TExpr): String = "tail:" + toString(c.fnSy
 func registerResultChecks(c: in LCtx, e: in TExpr): Unit {
   match e.kind {
     case XConvert(k, _) -> match k {
-      case CvRangeCheck -> {
+      case CvRangeCheck(_) -> {
         val key = resultCheckKey(c, e)
-        if not c.env.rangeSubjects.containsKey(key) {
-          c.env.rangeSubjects.add(key, rangeOwnerOf(c) + " result")
+        if not c.env.resultSubjects.containsKey(key) {
+          c.env.resultSubjects.add(key, rangeOwnerOf(c) + " result")
         }
       }
       case _ -> ()

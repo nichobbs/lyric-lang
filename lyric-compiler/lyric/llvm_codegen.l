@@ -6672,8 +6672,6 @@ record TirUnitMaps {
   intrinsics: Map[Int, String] = newMap()
   /// D163: this unit's integer arithmetic panics on overflow.
   checkedArith: Bool = false
-  /// `LlvmTir.TirUnitInput.rangeSubjects`.
-  rangeSubjects: Map[String, String] = newMap()
   /// `LlvmTir.TirUnitInput.contractsElaborated`.
   contractsElaborated: Bool = false
   /// The IR names of the `extern func` symbols (`LlvmTir.TirLowerEnv.cExterns`).
@@ -7407,7 +7405,6 @@ func withInstanceNames(unit: in LlvmTir.TirUnitInput, inst: in LlvmTir.TirUnitIn
     names = names,
     census = unit.census,
     checkedArith = unit.checkedArith,
-    rangeSubjects = unit.rangeSubjects,
     contractsElaborated = unit.contractsElaborated
   )
 }
@@ -7902,7 +7899,6 @@ func tirUnitMaps(
     unitPkg = unitPkg,
     symNames = input.names,
     checkedArith = input.checkedArith,
-    rangeSubjects = input.rangeSubjects,
     contractsElaborated = input.contractsElaborated,
     cExterns = externIrNames(sigs),
     wireSlots = wireSlots
@@ -9028,7 +9024,6 @@ func lowerWithTuples(
       intrinsics = maps.intrinsics,
       symNames = maps.symNames,
       checkedArith = maps.checkedArith,
-      rangeSubjects = maps.rangeSubjects,
       contractsElaborated = maps.contractsElaborated,
       globals = maps.globals,
       wireSlots = maps.wireSlots,

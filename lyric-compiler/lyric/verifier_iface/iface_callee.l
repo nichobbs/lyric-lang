@@ -235,7 +235,7 @@ func conversionIsTransparent(k: in ConvKind): Bool {
   match k {
     case CvWiden(_) -> true
     case CvUnrefine -> true
-    case CvRangeCheck -> true
+    case CvRangeCheck(_) -> true
     case CvWrapDistinct(_) -> true
     case CvUnwrapDistinct(_) -> true
     case _ -> false

@@ -132,7 +132,6 @@ func msilBundleTir(
   contracts: in Bool,
   deps: in List[TirBuild.PackageBuild],
   depDefaults: in TirBuild.DepDefaults,
-  rangeSubjects: in Map[String, Map[String, String]],
   valueClasses: in List[TirMono.ValueClass] = newList(),
 ): MsilTirBundle {
   val res = MsilTirBundle(units = newMap(), censuses = newMap(), instUnit = None, byHome = newMap())
@@ -278,7 +277,6 @@ func msilBundleTir(
         contractsElaborated = true,
         checkedArith = not (match mapGet(wrapping, built.pkg.name) { case Some(w) -> w; case None -> false }),
         cases = built.cases,
-        rangeSubjects = match mapGet(rangeSubjects, built.pkg.name) { case Some(r) -> r; case None -> newMap() },
         hiddenFns = hiddenFns
       )
     )
@@ -1466,7 +1464,6 @@ pub func compileToMsilWithVersion(
   val noSingleFileFiles: List[String] = newList()
   // #7198: MSIL's async lowering genuinely suspends (Phase B state
   // machine), so F0045's protected-region hazard applies on this target.
-  val singleFileRangeSubjects: Map[String, String] = newMap()
   val singleFileIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
   // Collect this file's OWN `pub aspect` templates before the weave (#4600),
   // which now runs ahead of the type check (D392): a same-package
@@ -1505,7 +1502,6 @@ pub func compileToMsilWithVersion(
     contractsEnabled = contractsEnabled,
     checkedSourceOut = newList(),
     memberRecvClassesOut = newMap(),
-    rangeSubjectsOut = singleFileRangeSubjects,
     genericItemsOut = newList(),
     foreignValueRecordsOut = newList(),
     arraysAsLists = true,
@@ -1571,8 +1567,6 @@ pub func compileToMsilWithVersion(
     rel.add(singleFileTirOut[0].pkg.name, releaseElides(file.fileAnnotations))
     val declaredNames: Map[String, String] = newMap()
     declaredNames.add(singleFileTirOut[0].pkg.name, pkgName)
-    val singleRange: Map[String, Map[String, String]] = newMap()
-    singleRange.add(singleFileTirOut[0].pkg.name, singleFileRangeSubjects)
     abortOnRejectedBuildsMsil(one)
     noteHeaderDeclsMsil(cctx, singleFileTirInterner[0], singleFileTirOut[0], pkgName)
     val singleValueClasses: List[TirMono.ValueClass] = newList()
@@ -1586,7 +1580,6 @@ pub func compileToMsilWithVersion(
       contractsEnabled,
       singleDeps,
       ifaceDefaults,
-      singleRange,
       singleValueClasses
     )
     for un in mapKeys(tb.units) {
@@ -2148,7 +2141,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   val perPkgFiles: List[SourceFile] = newList()
   val perPkgIface: List[List[IfaceBuild.IfaceOutcome]] = newList()
   val perPkgTir: List[List[TirBuild.PackageBuild]] = newList()
-  val perPkgRange: List[Map[String, String]] = newList()
   val projTirInterner: List[DefPathInterner] = newList()
   projTirInterner.add(newDefPathInterner())
   val perPkgNames: List[String] = newList()
@@ -2248,7 +2240,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     // parse-phase diagnostic for the same single-file project package
     // does, instead of falling back to the bare package name.
     // #7198: see the other `MiddleEndOptions` construction site in this file.
-    val projRangeSubjects: Map[String, String] = newMap()
     val projIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
     val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
@@ -2265,7 +2256,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       contractsEnabled = contractsEnabled,
       checkedSourceOut = newList(),
       memberRecvClassesOut = newMap(),
-      rangeSubjectsOut = projRangeSubjects,
       genericItemsOut = newList(),
       foreignValueRecordsOut = newList(),
       arraysAsLists = true,
@@ -2292,7 +2282,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     perPkgFiles.add(monoFile)
     perPkgIface.add(projIfaceOut)
     perPkgTir.add(projTirOut)
-    perPkgRange.add(projRangeSubjects)
     perPkgNames.add(pp.name)
     pipeLap(timer, "check " + pp.name)
 
@@ -2301,7 +2290,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   restoreManifestOrder(perPkgFiles, checkOrder)
   restoreManifestOrder(perPkgIface, checkOrder)
   restoreManifestOrder(perPkgTir, checkOrder)
-  restoreManifestOrder(perPkgRange, checkOrder)
   restoreManifestOrder(perPkgNames, checkOrder)
 
   // Phase 3: weave + lambda-lift + token pre-scan for every package against
@@ -2440,7 +2428,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   val projTirWrapping: Map[String, Bool] = newMap()
   val projTirReleaseElided: Map[String, Bool] = newMap()
   val projTirDeclared: Map[String, String] = newMap()
-  val projTirRange: Map[String, Map[String, String]] = newMap()
   val projValueClasses: List[TirMono.ValueClass] = newList()
   var tbi = 0
   while tbi < perPkgFiles.count {
@@ -2449,7 +2436,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       pipeValueProtectedClasses(perPkgFiles[tbi], projValueClasses)
       projTirDeclared.add(perPkgTir[tbi][0].pkg.name, segmentsToString(perPkgFiles[tbi].packageDecl.path.segments))
       projTirWrapping.add(perPkgTir[tbi][0].pkg.name, hasWrappingArith(perPkgFiles[tbi]))
-      projTirRange.add(perPkgTir[tbi][0].pkg.name, perPkgRange[tbi])
       projTirReleaseElided.add(perPkgTir[tbi][0].pkg.name, releaseElides(perPkgFiles[tbi].fileAnnotations))
     }
     tbi = tbi + 1
@@ -2504,7 +2490,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       contractsEnabled,
       projTirDeps,
       projDepDefaults,
-      projTirRange,
       projValueClasses
     )
   } else {
@@ -2517,7 +2502,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       contractsEnabled,
       noDeps,
       projDepDefaults,
-      projTirRange,
       projValueClasses
     )
   }

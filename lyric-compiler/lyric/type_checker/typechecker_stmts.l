@@ -559,7 +559,7 @@ func checkStatementHere(
       if not stringPlusAssign {
         recordUnsignedWidening(tbl, targetType, valueType, value)
       }
-      noteRangeAssign(sc, tbl, target, op, targetType, value, stmt.span)
+      noteRangeAssign(sc, tbl, target, op, targetType, value, stmt.nodeId)
       if stringPlusAssign {
         reportNullableUse(diag, valueType, "concatenation", value.span)
       }

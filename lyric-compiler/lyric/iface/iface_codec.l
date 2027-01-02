@@ -49,7 +49,9 @@ pub val ifaceMagic3: Int = 73
 /// declaration (`Package::name`, D1686); an older reader would take such an entry for a package, so it is not read there.
 /// Version 22 encodes nothing new: it marks a `.NET` library as built for the current slice and generic interface method
 /// ABI (D1696), which `Lyric.RestoredPackages.requiredDotnetInterfaceFormat` requires of a library.
-pub val ifaceFormatVersion: Int = 22
+/// Version 23 records the name a failed range check gives its position, on a `CvRangeCheck` conversion and on an
+/// assignment's place (D1734); an older file names nothing.
+pub val ifaceFormatVersion: Int = 23
 
 /// The version the hashes that decide whether two builds present the same surface are written at, so a newer format
 /// that adds build information does not make every older dependency look changed.  Raise it only with a change to what
@@ -250,6 +252,9 @@ pub ref record IfaceReader {
   /// Whether the keys of a file older than `arityKeyVersion` are rewritten as they are read.
   var upgradeKeys: Bool = false
 }
+
+/// The first format that records the subject of a range check (D1734).
+pub val rangeSubjectVersion: Int = 23
 
 /// The first format whose DefPath keys spell a function's parameter count rather than its parameter types (D1678).
 pub val arityKeyVersion: Int = 18

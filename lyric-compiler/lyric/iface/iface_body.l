@@ -176,6 +176,9 @@ func putPlace(w: in IfaceWriter, it: in DefPathInterner, p: in TPlace) {
       putIndexKindFull(w, it, how)
     }
   }
+  if w.version >= rangeSubjectVersion {
+    putOptStr(w, p.rangeSubject)
+  }
 }
 
 func readPlace(r: in IfaceReader, it: in DefPathInterner): TPlace {
@@ -198,7 +201,8 @@ func readPlace(r: in IfaceReader, it: in DefPathInterner): TPlace {
       PlLocal(local = LocalId(id = 0))
     }
   }
-  TPlace(ty = ty, kind = kind, span = noSourceSpan())
+  val rangeSubject: Option[String] = if r.version >= rangeSubjectVersion { readOptStr(r) } else { None }
+  TPlace(ty = ty, kind = kind, span = noSourceSpan(), rangeSubject = rangeSubject)
 }
 
 // ── Patterns ─────────────────────────────────────────────────────────────────

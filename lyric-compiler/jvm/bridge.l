@@ -485,7 +485,6 @@ func runMiddleEnd(
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   tirInterner: in List[DefPathInterner] = newList(),
-  rangeSubjectsOut: in Map[String, String] = newMap(),
   proofs: in Option[PackageProofs] = None,
   templateFile: in Option[SourceFile] = None,
 ): Option[SourceFile] {
@@ -506,7 +505,6 @@ func runMiddleEnd(
     true,
     tirOut,
     tirInterner,
-    rangeSubjectsOut,
     proofs,
     templateFile
   )
@@ -581,7 +579,6 @@ func jvmMiddleEndOptions(
   wantTir: in Bool = false,
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   sharedInterner: in List[DefPathInterner] = newList(),
-  rangeSubjectsOut: in Map[String, String] = newMap(),
   proofs: in Option[PackageProofs] = None,
   templateFile: in Option[SourceFile] = None,
 ): MiddleEndOptions {
@@ -601,7 +598,6 @@ func jvmMiddleEndOptions(
     checkedSourceOut = checkedOut,
     memberRecvClassesOut = newMap(),
     calleeSitesOut = newMap(),
-    rangeSubjectsOut = rangeSubjectsOut,
     genericItemsOut = newList(),
     foreignValueRecordsOut = newList(),
     arraysAsLists = true,
@@ -889,7 +885,6 @@ func jvmBundleTirUnits(
   censuses: in Map[String, TirLower.TirCensus],
   checkedArith: in Map[String, Bool],
   ownContracts: in Bool,
-  rangeSubjects: in Map[String, Map[String, String]] = newMap(),
   releaseElided: in Map[String, Bool] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   monoDiagsOut: in List[Diagnostic] = newList(),
@@ -1037,7 +1032,6 @@ func jvmBundleTirUnits(
         contractsElaborated = true,
         checkedArith = match mapGet(checkedArith, erased[i].pkg.name) { case Some(b) -> b; case None -> false },
         keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
-        rangeSubjects = match mapGet(rangeSubjects, erased[i].pkg.name) { case Some(m) -> m; case None -> newMap() },
         typeInsts = typeInsts,
         layoutPolicy = true
       )
@@ -2835,7 +2829,6 @@ pub func compileProjectToJarBundledWithRestored(
   // The type-checked, `.copy`-desugared user file: the exported generic bodies
   // come from it (see `MiddleEndOptions.checkedSourceOut`).
   val userChecked: List[SourceFile] = newList()
-  val userRangeSubjects: Map[String, String] = newMap()
   val userIface: List[IfaceBuild.IfaceOutcome] = newList()
   val userTirOut: List[TirBuild.PackageBuild] = newList()
   val userTirCensus = TirLower.newTirCensus()
@@ -2857,7 +2850,6 @@ pub func compileProjectToJarBundledWithRestored(
     jvmIterResolver(hostIterIx),
     userIface,
     true,
-    rangeSubjectsOut = userRangeSubjects,
     depDefaults = projDepDefaults,
     tirOut = userTirOut,
     tirInterner = userTirInterner,
@@ -2907,7 +2899,6 @@ pub func compileProjectToJarBundledWithRestored(
   // all of them have (D990).
   val tirBuilds: List[TirBuild.PackageBuild] = newList()
   val tirCensuses: Map[String, TirLower.TirCensus] = newMap()
-  val tirRangeSubjects: Map[String, Map[String, String]] = newMap()
   val tirArith: Map[String, Bool] = newMap()
   val tirReleaseElided: Map[String, Bool] = newMap()
   val tirValueClasses: List[TirMono.ValueClass] = newList()
@@ -2915,7 +2906,6 @@ pub func compileProjectToJarBundledWithRestored(
   for pb in userTirOut {
     tirBuilds.add(pb)
     tirCensuses.add(pb.pkg.name, userTirCensus)
-    tirRangeSubjects.add(pb.pkg.name, userRangeSubjects)
     tirArith.add(pb.pkg.name, not hasWrappingArith(userFile))
     tirReleaseElided.add(pb.pkg.name, releaseElides(userFile.fileAnnotations))
   }
@@ -2949,7 +2939,6 @@ pub func compileProjectToJarBundledWithRestored(
     }
     val midOk = try {
       val siblingChecked: List[SourceFile] = newList()
-      val siblingRangeSubjects: Map[String, String] = newMap()
       val siblingIface: List[IfaceBuild.IfaceOutcome] = newList()
       val siblingTirOut: List[TirBuild.PackageBuild] = newList()
       val siblingTirCensus = TirLower.newTirCensus()
@@ -2957,7 +2946,7 @@ pub func compileProjectToJarBundledWithRestored(
       // stdlib authors' contracts run in all cases. Project packages respect
       // the manifest [contracts] enabled setting.
       val pkgContractsEnabled = if isProjectPkg { contractsEnabled } else { true }
-      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, depDefaults = projDepDefaults, tirOut = siblingTirOut, tirInterner = userTirInterner, rangeSubjectsOut = siblingRangeSubjects, proofs = if isProjectPkg { mapGet(proofsByPkg, pkgName) } else { None }, templateFile = mapGet(fe.templateFiles, pkgName)) {
+      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, depDefaults = projDepDefaults, tirOut = siblingTirOut, tirInterner = userTirInterner, proofs = if isProjectPkg { mapGet(proofsByPkg, pkgName) } else { None }, templateFile = mapGet(fe.templateFiles, pkgName)) {
         case Some(ff) -> {
           // Only the project's OWN packages get resources.
           if isProjectPkg {
@@ -2991,7 +2980,6 @@ pub func compileProjectToJarBundledWithRestored(
           for pb in siblingTirOut {
             tirBuilds.add(pb)
             tirCensuses.add(pb.pkg.name, siblingTirCensus)
-            tirRangeSubjects.add(pb.pkg.name, siblingRangeSubjects)
             if isProjectPkg {
               tirArith.add(pb.pkg.name, not hasWrappingArith(f))
               tirReleaseElided.add(pb.pkg.name, releaseElides(f.fileAnnotations))
@@ -3055,7 +3043,6 @@ pub func compileProjectToJarBundledWithRestored(
       tirCensuses,
       tirArith,
       contractsEnabled,
-      tirRangeSubjects,
       tirReleaseElided,
       projDepDefaults,
       monoDiags,

@@ -118,7 +118,7 @@ func convText(it: in DefPathInterner, k: in ConvKind): String {
     case CvWiden(to) -> "widen " + primKindName(to)
     case CvWrapDistinct(s) -> "wrap " + symText(it, s)
     case CvUnwrapDistinct(s) -> "unwrap " + symText(it, s)
-    case CvRangeCheck -> "rangecheck"
+    case CvRangeCheck(_) -> "rangecheck"
     case CvUnrefine -> "unrefine"
     case CvUpcast(s) -> "upcast " + symText(it, s)
     case CvBoxToHost(h) -> "box " + tyText(it, TExtern(host = h))
