@@ -239,7 +239,8 @@ for t in \
   lyric-stdlib/tests/json_value_tests.l \
   lyric-stdlib/tests/annotation_meta_native_tests.l \
   lyric-stdlib/tests/linalg_tests.l \
-  lyric-stdlib/tests/try_catch_tests.l ; do
+  lyric-stdlib/tests/try_catch_tests.l \
+  lyric-compiler/lyric/datetime_tostring_self_test.l ; do
   echo "=== $t (--target native) ==="
   "$lyric_bin" test --target native "$t"
 done

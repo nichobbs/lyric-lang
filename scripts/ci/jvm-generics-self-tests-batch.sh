@@ -62,6 +62,7 @@ fi
 ran=""
 for t in \
   lyric-stdlib/tests/http_client_wire_tests.l \
+  lyric-compiler/lyric/datetime_tostring_self_test.l \
   lyric-compiler/jvm/generic_param_field_read_jvm_self_test.l \
   lyric-compiler/jvm/tir_headers_jvm_self_test.l \
   lyric-compiler/jvm/slice_byte_jvm_self_test.l \

@@ -20,7 +20,8 @@ import Lyric.Parser
 import Lyric.Symbols
 
 // How a type is rendered: 0 by the host (a scalar, `String`, an extern,
-// opaque, distinct or protected type, a function), else the synthesised form.
+// opaque, distinct or protected type, a function), else the synthesised form
+// (8 is `Std.Time.Instant`).
 func showKind(tbl: in SymbolTable, t: in Type): Int {
   match unrefine(t) {
     case TyTuple(_) -> 1
@@ -37,6 +38,9 @@ func showKind(tbl: in SymbolTable, t: in Type): Int {
       if targs.count == 1 and isStdCollectionsHostType(tbl, tid, "Set") {
         return 4
       }
+      if targs.count == 0 and isStdTimeInstant(tbl, tid) {
+        return 8
+      }
       match symTableTypeSymbolOf(tbl, tid) {
         case Some(sym) -> match sym.kind {
           case DKRecord(_, rd) -> if rd.isForeign { 0 } else { 5 }
@@ -49,6 +53,15 @@ func showKind(tbl: in SymbolTable, t: in Type): Int {
       }
     }
     case _ -> 0
+  }
+}
+
+// `Std.Time.Instant`: a host type on dotnet and the JVM and a record on native, each with its own default text,
+// so it is rendered by `Std.TimeHost.hostInstantToString`, the canonical form of `toIsoString` (#8314).
+func isStdTimeInstant(tbl: in SymbolTable, tid: in SymbolId): Bool {
+  match symTableStdCollectionsHostTypeId(tbl, "Instant") {
+    case Some(sid) -> symbolIdEq(sid, tid)
+    case None -> false
   }
 }
 
@@ -438,6 +451,13 @@ func showHelperBody(tbl: in SymbolTable, ty: in Type, te: in TypeExpr, sp: in Sp
     showUserTypeBody(tbl, ty, te, kind == 6, stmts, sp)
   } else if kind == 7 {
     showEnumBody(tbl, ty, te, stmts, sp)
+  } else if kind == 8 {
+    val path: List[String] = newList()
+    path.add("Std")
+    path.add("TimeHost")
+    tbl.spelledPackages["Std.TimeHost"] = true
+    val call = showQualifiedCall(path, "hostInstantToString", showSingleExpr(x), sp)
+    stmts.add(covStmt(SReturn(value = Some(value = call)), sp))
   }
   stmts
 }

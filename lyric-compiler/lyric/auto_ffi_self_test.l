@@ -30,6 +30,8 @@ extern type Path = "System.IO.Path"
 
 extern type Ts = "System.TimeSpan"
 
+extern type SysDateTime = "System.DateTime"
+
 extern type Typ = "System.Type"
 
 extern type Obj = "System.Object"
@@ -635,4 +637,8 @@ test "a generic host struct is constructed and read (#10646)" {
   val p: PairT[Int, String] = PairT.new(1, "a")
   assertEqualInt(p.Key, 1, "Key")
   assertEqual(p.Value, "a", "Value")
+}
+
+test "toString of a System.DateTime extern value is the round-trip format" {
+  assertEqual(toString(SysDateTime.UnixEpoch), "1970-01-01T00:00:00.0000000Z", "DateTime ToString(\"o\")")
 }

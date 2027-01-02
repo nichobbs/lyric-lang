@@ -1384,8 +1384,8 @@ pub func symTableTypeSymbolOf(tbl: in SymbolTable, tid: in SymbolId): Option[Sym
 }
 
 /// The `SymbolId` of the type named `name` that the stdlib's
-/// `Std.CollectionsHost` package declares, or `None` when no such type is
-/// registered.  Equivalent to `symTableTryFindInPackage(tbl,
+/// `Std.CollectionsHost` package declares (`Std.TimeHost` is indexed with it,
+/// for `Instant`), or `None` when no such type is registered.  Equivalent to `symTableTryFindInPackage(tbl,
 /// "Std.CollectionsHost", name)` followed by `symbolTypeIdOpt` -- the most
 /// recently registered symbol wins -- but each symbol is examined once per
 /// table instead of once per query: the stdlib-collection checks
@@ -1396,7 +1396,7 @@ pub func symTableStdCollectionsHostTypeId(tbl: in SymbolTable, name: in String):
   var cursor = tbl.stdCollectionsHostIndexed[0]
   while cursor < tbl.symbols.count {
     val sym = tbl.symbols[cursor]
-    if sym.originPackage == "Std.CollectionsHost" {
+    if sym.originPackage == "Std.CollectionsHost" or sym.originPackage == "Std.TimeHost" {
       if tbl.stdCollectionsHostTypeIds.containsKey(sym.name) {
         tbl.stdCollectionsHostTypeIds.remove(sym.name)
       }
