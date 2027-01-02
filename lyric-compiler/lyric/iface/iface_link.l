@@ -77,7 +77,7 @@ pub func hasLinkTable(i: in Iface, target: in String): Bool {
 }
 
 /// The names of the functions a backend emits that the interface declares no top-level function for, and that another package
-/// may call: the public lifted methods (`Box.triple`), the companion functions of a public distinct or range type
+/// may call: the public lifted methods (`Box.triple`), the hidden position entries of woven ones, the companion functions of a public distinct or range type
 /// (`Cid.tryFrom`).  A private function is none of these, so its name never reaches the table.
 pub record ExtraEmittedNames {
   exact: Map[String, Bool]
@@ -88,6 +88,10 @@ pub func extraEmittedNames(i: in Iface): ExtraEmittedNames {
   val exact: Map[String, Bool] = newMap()
   val prefixes: List[String] = newList()
   for d in i.decls {
+    // A dot-named function's position-taking entry is a hidden export that consumers call (`T.__lyric_at_m`).
+    if ifVisCode(d.vis) == ifVisCode(IfHidden) and ifKindCode(d.kind) == ifKindCode(IfKMethod) and d.path.segments.count == 2 and isDottedSegment(d.path.segments[1]) {
+      exact.add(segmentName(d.path.segments[0]) + "." + segmentName(d.path.segments[1]), true)
+    }
     if ifVisCode(d.vis) == ifVisCode(IfPublic) {
       if ifKindCode(d.kind) == ifKindCode(IfKMethod) and d.path.segments.count == 2 {
         exact.add(segmentName(d.path.segments[0]) + "." + segmentName(d.path.segments[1]), true)
