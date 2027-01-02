@@ -53,9 +53,6 @@ pub record TirUnitInput {
   /// Whether `+`, `-`, `*` and unary `-` on `Int`, `Long`, `UInt`, `ULong` and `Byte` panic on
   /// overflow (D163: a debug build of a user package); false wraps (release, the standard library).
   checkedArith: Bool = false
-  /// The text a failed range check names (`Slot field i`) by the span key of the value checked
-  /// (`PipelineOptions.rangeSubjectsOut`); a check with no entry says `value`.
-  rangeSubjects: Map[String, String] = newMap()
   /// Whether the package went through `Lyric.Tir.Contracts` (docs/70 section 7.2, D502): its functions' `requires:` and
   /// `ensures:` are asserts in the body, the clauses staying on the declaration for the verifier.  False for TIR
   /// the contract pass has not seen, whose functions with clauses stay on the AST path.
@@ -484,8 +481,6 @@ pub record TirLowerEnv {
   /// See `TirUnitInput.checkedArith`.  The contract elaborator's overflow pass rewrites the AST
   /// the TIR is built from, so the lowering emits the same checks itself.
   checkedArith: Bool = false
-  /// See `TirUnitInput.rangeSubjects`.
-  rangeSubjects: Map[String, String] = newMap()
   /// See `TirUnitInput.contractsElaborated`.
   contractsElaborated: Bool = false
   /// The IR names of the C functions (`extern func`) a by-value record may cross, whose calls and
@@ -817,6 +812,9 @@ record LCtx {
   /// The function as a range violation names it (`Pkg.f`, `rangeOwnerOfFn`): a compound assignment to a range-typed local panics
   /// `RangeViolated: <function> <variable> must be in <range>`.
   rangeOwner: String = ""
+  /// The name a failed range check of the compound assignment being lowered gives its place (`TPlace.rangeSubject`),
+  /// innermost last.
+  assignSubjects: List[String] = newList()
 }
 
 /// A protected member's receiver: its slot and the layout whose last field is the lock buffer.
@@ -2330,30 +2328,25 @@ func distinctOutOfRange(c: in LCtx, d: in TirDistinct, v: in Val): NValue {
 /// A value reaching an inline integer range type (`Int range lo ..= hi`, docs/01 section 2.2): panics with
 /// `RangeViolated: value must be in <type>` when it lies outside the bounds, and passes through otherwise.
 /// A float range has no bounds in the type and stays on the AST path.
-func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
+func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr, recorded: in Option[String]): Val {
   val v = borrow(c, lowerExpr(c, inner))
   match e.ty {
-    case TRefined(_, _, _, _, _, _) -> checkRangeValue(
-      c,
-      e.ty,
-      v,
-      if c.env.rangeSubjects.containsKey(Lex.spanKey(e.span)) {
-        e.span
-      } else {
-        inner.span
-      }
-    )
+    case TRefined(_, _, _, _, _, _) -> {
+      val subject = match recorded { case Some(s) -> s; case None -> "value" }
+      checkRangeValueAs(c, e.ty, v, Some(value = subject), e.span)
+    }
     case _ -> unsupported(c, "a range check to " + renderTy(e.ty))
   }
 }
 
 /// `v` checked against the inline range type `ty` (a type that is no range passes through): the panic names the
-/// subject the checker recorded at `sp`.
+/// place of the compound assignment being lowered.
 func checkRangeValue(c: in LCtx, ty: in Ty, v: in Val, sp: in Lex.Span): Val {
   checkRangeValueAs(c, ty, v, None, sp)
 }
 
-/// `checkRangeValue` with the subject the message names given (`<function> <variable>`), else the one the checker recorded at `sp`.
+/// `checkRangeValue` with the subject the message names given (`<function> <variable>`), else the one of the compound
+/// assignment being lowered; `sp` gives the panic its line.
 func checkRangeValueAs(c: in LCtx, ty: in Ty, v: in Val, subject: in Option[String], sp: in Lex.Span): Val {
   match ty {
     case TRefined(u, lo, hi, inclusive, _, _) -> {
@@ -2385,7 +2378,7 @@ func checkRangeValueAs(c: in LCtx, ty: in Ty, v: in Val, subject: in Option[Stri
       trapIf(
         c,
         cond,
-        "RangeViolated: " + (match subject { case Some(s) -> s; case None -> rangeSubjectOf(c, sp) }) + " must be in " +
+        "RangeViolated: " + (match subject { case Some(s) -> s; case None -> assignSubjectOf(c) }) + " must be in " +
           rangeTypeText(u, lo, hi, inclusive),
         sp.startPos.line
       )
@@ -2395,38 +2388,10 @@ func checkRangeValueAs(c: in LCtx, ty: in Ty, v: in Val, subject: in Option[Stri
   }
 }
 
-/// The subject the checker recorded for the value at `sp`.  A conversion the builder placed on a node whose span is
-/// wider than the value (a generic record's field, retyped at the context's instantiation, carries the
-/// construction's span) takes the one recorded site that span encloses.
-func rangeSubjectOf(c: in LCtx, sp: in Lex.Span): String {
-  match mapGet(c.env.rangeSubjects, Lex.spanKey(sp)) {
-    case Some(s) -> return s
-    case None -> ()
-  }
-  var found = "value"
-  var n = 0
-  for k in mapKeys(c.env.rangeSubjects) {
-    match Str.indexOf(k, ":") {
-      case Some(i) -> match Parse.parseOptInt(Str.substring(k, 0, i)) {
-        case Some(lo) -> match Parse.parseOptInt(Str.substring(k, i + 1, k.length - i - 1)) {
-          case Some(hi) -> if lo >= sp.startPos.offset and hi <= sp.endPos.offset {
-            match mapGet(c.env.rangeSubjects, k) {
-              case Some(s) -> {
-                found = s
-                n = n + 1
-              }
-              case None -> ()
-            }
-          }
-          case None -> ()
-        }
-        case None -> ()
-      }
-      case None -> ()
-    }
-  }
-  if n == 1 {
-    found
+/// The name of the place of the compound assignment being lowered; `value` outside one.
+func assignSubjectOf(c: in LCtx): String {
+  if c.assignSubjects.count > 0 {
+    c.assignSubjects[c.assignSubjects.count - 1]
   } else {
     "value"
   }
@@ -8903,7 +8868,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     case CvUserdataSlot -> lowerExpr(c, inner)
     case CvLiftNullable -> lowerExpr(c, inner)
     case CvNullableToOption -> lowerNullableToOption(c, e, inner)
-    case CvRangeCheck -> lowerRangeCheck(c, e, inner)
+    case CvRangeCheck(recorded) -> lowerRangeCheck(c, e, inner, recorded)
     // A function that never returns used as one with another result: the closure is the same, only its type differs.
     case CvNeverFn -> lowerExpr(c, inner)
     case CvClosureAsPointer -> {
@@ -8955,7 +8920,7 @@ func convKindName(k: in ConvKind): String {
     case CvWiden(_) -> "widen"
     case CvWrapDistinct(_) -> "wrap distinct"
     case CvUnwrapDistinct(_) -> "unwrap distinct"
-    case CvRangeCheck -> "range check"
+    case CvRangeCheck(_) -> "range check"
     case CvUnrefine -> "unrefine"
     case CvUpcast(_) -> "upcast"
     case CvBoxToHost(_) -> "box to host"
@@ -9397,6 +9362,14 @@ func lowerListSet(
 }
 
 func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr, sp: in Lex.Span): Val {
+  // A compound assignment's range check names the place; a nested assignment in the value names its own.
+  c.assignSubjects.add(match place.rangeSubject { case Some(s) -> s; case None -> "value" })
+  val res = lowerAssignAt(c, place, op, value, sp)
+  c.assignSubjects.removeAt(c.assignSubjects.count - 1)
+  res
+}
+
+func lowerAssignAt(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr, sp: in Lex.Span): Val {
   match place.kind {
     case PlLocal(id) -> match mapGet(c.slots, id.id) {
       case None -> unsupported(c, "an assignment to a local with no slot")

@@ -202,7 +202,12 @@ func putConv(w: in IfaceWriter, it: in DefPathInterner, k: in ConvKind) {
       putU(w, 2)
       putSym(w, it, s)
     }
-    case CvRangeCheck -> putU(w, 3)
+    case CvRangeCheck(subject) -> {
+      putU(w, 3)
+      if w.version >= rangeSubjectVersion {
+        putOptStr(w, subject)
+      }
+    }
     case CvUnrefine -> putU(w, 4)
     case CvUpcast(s) -> {
       putU(w, 5)
@@ -239,13 +244,13 @@ func readConv(r: in IfaceReader, it: in DefPathInterner): ConvKind {
         case Some(p) -> CvWiden(to = p)
         case None -> {
           readFail(r, "unknown primitive " + toString(pc))
-          CvRangeCheck
+          CvRangeCheck(subject = None)
         }
       }
     }
     case 1 -> CvWrapDistinct(sym = readSym(r, it))
     case 2 -> CvUnwrapDistinct(sym = readSym(r, it))
-    case 3 -> CvRangeCheck
+    case 3 -> CvRangeCheck(subject = if r.version >= rangeSubjectVersion { readOptStr(r) } else { None })
     case 4 -> CvUnrefine
     case 5 -> CvUpcast(iface = readSym(r, it))
     case 6 -> CvBoxToHost(host = readHost(r, it))
@@ -266,7 +271,7 @@ func readConv(r: in IfaceReader, it: in DefPathInterner): ConvKind {
     case 21 -> CvNullableToOption
     case _ -> {
       readFail(r, "unknown conversion tag " + toString(tag))
-      CvRangeCheck
+      CvRangeCheck(subject = None)
     }
   }
 }
@@ -839,4 +844,3 @@ pub func paramDefaultWithEntries(i: in Iface, fnKey: in String, name: in String)
 func isKeyIdentChar(c: in String): Bool {
   (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"
 }
-

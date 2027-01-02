@@ -133,8 +133,10 @@ pub union ConvKind {
   /// A value of the underlying type becomes the distinct type `sym`.
   case CvWrapDistinct(sym: SymbolId)
   case CvUnwrapDistinct(sym: SymbolId)
-  /// A check that the value lies in the node type's range; panics otherwise.
-  case CvRangeCheck
+  /// A check that the value lies in the node type's range; panics otherwise.  `subject` names the checked
+  /// position in the panic message (`Point field x`, `argument 1`); None where the checker names nothing,
+  /// which a backend reads as a position it names itself or, for a plain call argument, that the callee checks.
+  case CvRangeCheck(subject: Option[String])
   /// A refined value used as its underlying type.
   case CvUnrefine
   /// A value used as an interface it implements.
@@ -240,6 +242,9 @@ pub record TPlace {
   /// assignment); no source for a place the builder or a pass makes.  A backend reports a diagnostic about the place
   /// here (docs/70 phase 4a, #9605).
   span: Span = noSourceSpan()
+  /// The name a failed range check gives a compound assignment to this place (`r.f += 1` where `f` is
+  /// range-refined, #8031); None where the checker names nothing.
+  rangeSubject: Option[String] = None
 }
 
 pub union TPlaceKind {

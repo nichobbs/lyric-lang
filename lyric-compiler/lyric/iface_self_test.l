@@ -270,7 +270,7 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 22)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 23)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "verifier: none\n" +
     "compiler:  (unknown build)\n" +
     "features: \n" +
@@ -977,6 +977,57 @@ func oneParamFn(): IfDetail {
   )
 }
 
+/// The subjects the carried default `p0` of `bytes` records: the conversion's and the assigned place's.
+func decodedSubjects(bytes: in slice[Byte]): (String, String) {
+  val other = newDefPathInterner()
+  match decodeIface(bytes, other) {
+    case Err(e) -> (e, e)
+    case Ok(back) -> match paramDefaultOf(back, "T::X", "p0") {
+      case None -> ("no default", "no default")
+      case Some(d) -> match d.kind {
+        case XAssign(place, _, value) -> {
+          val conv = match value.kind {
+            case XConvert(k, _) -> match k {
+              case CvRangeCheck(subject) -> match subject {
+                case Some(s) -> s
+                case None -> "none"
+              }
+              case _ -> "another conversion"
+            }
+            case _ -> "no conversion"
+          };
+          (conv, match place.rangeSubject { case Some(s) -> s; case None -> "none" })
+        }
+        case _ -> ("no assignment", "no assignment")
+      }
+    }
+  }
+}
+
+test "the name of a range-checked position round trips at format 23 and is not written before it (D1734)" {
+  val it = newDefPathInterner()
+  val target = internDefPath(it, typeDefPath("T", "level"))
+  val check = node(
+    TPrim(kind = TPInt),
+    XConvert(kind = CvRangeCheck(subject = Some(value = "Slot field i")), inner = intLit(2i64))
+  )
+  val place = TPlace(
+    ty = TPrim(kind = TPInt),
+    kind = PlGlobal(sym = target),
+    rangeSubject = Some(value = "Dial field level")
+  )
+  val dflts: List[Option[TExpr]] = newList()
+  dflts.add(Some(value = node(TPrim(kind = TPUnit), XAssign(place = place, op = AkAdd, value = check))))
+  val iface = oneDecl(defaultsFn(it, dflts))
+  val (conv, assigned) = decodedSubjects(enc(iface, it))
+  assertEqual(conv, "Slot field i", "the conversion's subject")
+  assertEqual(assigned, "Dial field level", "the place's subject")
+  val older = iface.copy(header = iface.header.copy(formatVersion = 21))
+  val (oldConv, oldAssigned) = decodedSubjects(enc(older, it))
+  assertEqual(oldConv, "none", "format 21 names nothing on a conversion")
+  assertEqual(oldAssigned, "none", "nor on a place")
+}
+
 func contractIface(builderId: in Int): Iface {
   val pre: List[IfClause] = newList()
   pre.add(IfClause(expr = geZero(builderId), text = "x >= 0"))
@@ -1087,7 +1138,7 @@ test "the features and defines of a build round trip, sorted, and are not writte
   }
 }
 
-test "format versions 8 to 22 are read, 7 and 23 are not" {
+test "format versions 8 to 23 are read, 7 and 24 are not" {
   val it = newDefPathInterner()
   val i = contractIface(3)
   val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
@@ -1104,9 +1155,9 @@ test "format versions 8 to 22 are read, 7 and 23 are not" {
     case Ok(_) -> assertTrue(false, "version 7 is not written")
     case Err(_) -> ()
   }
-  val v23 = Iface(header = i.header.copy(formatVersion = 23), decls = i.decls, reexports = newList())
-  match encodeIface(v23, it) {
-    case Ok(_) -> assertTrue(false, "version 23 is not written")
+  val v24 = Iface(header = i.header.copy(formatVersion = 24), decls = i.decls, reexports = newList())
+  match encodeIface(v24, it) {
+    case Ok(_) -> assertTrue(false, "version 24 is not written")
     case Err(_) -> ()
   }
 }
@@ -1137,12 +1188,12 @@ test "an interface newer than this compiler's format is rejected by its version"
   val newer: List[Byte] = newList()
   var i = 0
   while i < bytes.length {
-    newer.add(if i == 4 { 23.toByte() } else { bytes[i] })
+    newer.add(if i == 4 { 24.toByte() } else { bytes[i] })
     i = i + 1
   }
   match decodeIface(newer.toArray(), newDefPathInterner()) {
-    case Ok(_) -> assertTrue(false, "format 23 is not read")
-    case Err(e) -> assertTrue(Str.contains(e, "unsupported interface format version 23"), e)
+    case Ok(_) -> assertTrue(false, "format 24 is not read")
+    case Err(e) -> assertTrue(Str.contains(e, "unsupported interface format version 24"), e)
   }
 }
 

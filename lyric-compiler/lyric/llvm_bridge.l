@@ -1591,7 +1591,6 @@ pub func compileToNativeWithFeatures(
   val optsCheckedOut: List[SourceFile] = newList()
   val optsRecvOut: Map[String, String] = newMap()
   val optsCallees: Map[String, String] = newMap()
-  val optsRangeSubjects: Map[String, String] = newMap()
   val optsTirOut: List[TirBuild.PackageBuild] = newList()
   val tirInterner: List[DefPathInterner] = newList()
   tirInterner.add(newDefPathInterner())
@@ -1610,8 +1609,7 @@ pub func compileToNativeWithFeatures(
     optsCallees,
     true,
     optsTirOut,
-    sharedInterner = tirInterner,
-    rangeSubjectsOut = optsRangeSubjects
+    sharedInterner = tirInterner
   )
   val userFileChecked = match pipeMiddleEnd(userFile0, importedPkgs, noDeriveImports, pipeInterfaceDecls(importedDecls), pipeRecordDecls(importedDecls), templates, opts, None) {
     case Some(f) -> f
@@ -1764,10 +1762,8 @@ pub func compileToNativeWithFeatures(
     arith.add(optsTirOut[0].pkg.name, not hasWrappingArith(userFile))
     val releaseElided: Map[String, Bool] = newMap()
     releaseElided.add(optsTirOut[0].pkg.name, releaseElides(userFile.fileAnnotations))
-    val subjects: Map[String, Map[String, String]] = newMap()
-    subjects.add(optsTirOut[0].pkg.name, optsRangeSubjects)
     val monoDiags: List[Diagnostic] = newList()
-    val monoInputs = monoTirInputs(tirInterner[0], builds, arith, subjects, contractsEnabled, releaseElided, monoDiags)
+    val monoInputs = monoTirInputs(tirInterner[0], builds, arith, contractsEnabled, releaseElided, monoDiags)
     if monoDiags.count > 0 {
       val monoFiles: List[String] = newList()
       val _ = pipeGateTo(printDiagnostics(), "", monoFiles, monoDiags)
@@ -2288,7 +2284,6 @@ func compileNativeProject(
   val ownBuildIdx: List[Int] = newList()
   val ownArith: Map[String, Bool] = newMap()
   val ownReleaseElided: Map[String, Bool] = newMap()
-  val ownRangeSubjects: Map[String, Map[String, String]] = newMap()
   val stdBuilds: List[TirBuild.PackageBuild] = newList()
   // Each own file's `memberRecvClassesOut` (#8413), parallel to `ownFiles`.
   val ownRecvClasses: List[Map[String, String]] = newList()
@@ -2326,7 +2321,6 @@ func compileNativeProject(
     val optsCheckedOut: List[SourceFile] = newList()
     val optsRecvOut: Map[String, String] = newMap()
     val optsCallees: Map[String, String] = newMap()
-    val optsRangeSubjects: Map[String, String] = newMap()
     val optsGenericItems: List[Item] = newList()
     val optsForeignRecords: List[ForeignValueRecord] = newList()
     val optsIface: List[IfaceBuild.IfaceOutcome] = newList()
@@ -2355,7 +2349,6 @@ func compileNativeProject(
       optsTirOut,
       projDepDefaults,
       projInterner,
-      optsRangeSubjects,
       if mei < pk.count { pk[mei].proofs } else { None },
       Some(value = templateFiles[mei]),
       // The standard-library build never mode-checks the `_kernel_native` files: they are the audited FFI boundary,
@@ -2413,7 +2406,6 @@ func compileNativeProject(
       ownBuildIdx.add(ownTir.count)
       ownArith.add(optsTirOut[0].pkg.name, not hasWrappingArith(checked))
       ownReleaseElided.add(optsTirOut[0].pkg.name, releaseElides(checked.fileAnnotations))
-      ownRangeSubjects.add(optsTirOut[0].pkg.name, optsRangeSubjects)
     }
     ownTir.add(ownTirInputs)
     ownRecvClasses.add(optsRecvOut)
@@ -2701,7 +2693,6 @@ func compileNativeProject(
       projInterner[0],
       builds,
       ownArith,
-      ownRangeSubjects,
       contractsEnabled,
       ownReleaseElided,
       monoDiags,
@@ -3319,7 +3310,6 @@ func nativeMiddleEndOptions(
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   sharedInterner: in List[DefPathInterner] = newList(),
-  rangeSubjectsOut: in Map[String, String] = newMap(),
   proofs: in Option[PackageProofs] = None,
   templateFile: in Option[SourceFile] = None,
   skipModeCheck: in Bool = false,
@@ -3344,7 +3334,6 @@ func nativeMiddleEndOptions(
     checkedSourceOut = checkedOut,
     memberRecvClassesOut = recvClassesOut,
     calleeSitesOut = calleesOut,
-    rangeSubjectsOut = rangeSubjectsOut,
     genericItemsOut = genericItemsOut,
     foreignValueRecordsOut = foreignRecordsOut,
     ioForbiddenReason = ioForbiddenReason,
@@ -4042,7 +4031,6 @@ func monoTirInputs(
   interner: in DefPathInterner,
   builds: in List[TirBuild.PackageBuild],
   checkedArith: in Map[String, Bool],
-  rangeSubjects: in Map[String, Map[String, String]],
   ownContracts: in Bool,
   releaseElided: in Map[String, Bool],
   monoDiagsOut: in List[Diagnostic] = newList(),
@@ -4165,8 +4153,7 @@ func monoTirInputs(
         names = pb.names,
         census = LlvmTir.newTirCensus(),
         contractsElaborated = true,
-        checkedArith = match mapGet(checkedArith, pb.pkg.name) { case Some(b) -> b; case None -> false },
-        rangeSubjects = match mapGet(rangeSubjects, pb.pkg.name) { case Some(m) -> m; case None -> newMap() }
+        checkedArith = match mapGet(checkedArith, pb.pkg.name) { case Some(b) -> b; case None -> false }
       )
     )
     l.add(instIn)
@@ -4735,10 +4722,7 @@ func linkAndEmitNative(
   }
   var npkg = codegenNativeBundle(units, effTriple, separate)
   // Without `--shape` and outside a library build the result is an executable, which needs an entry point.
-  val buildsLibrary = match link {
-    case Some(l) -> l.library.length > 0 or l.stdlibDir.length > 0
-    case None -> false
-  }
+  val buildsLibrary = match link { case Some(l) -> l.library.length > 0 or l.stdlibDir.length > 0; case None -> false }
   if spec.base.length == 0 and not buildsLibrary and not hasEntryPoint(npkg, effTriple) {
     Console.error(
       "error[N0038]: an executable needs a `func main()` with no parameters, and package " + units[0].pkgName +

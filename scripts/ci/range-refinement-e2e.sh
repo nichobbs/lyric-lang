@@ -14,6 +14,9 @@
 # record and a tuple passed straight as call arguments (#8145).  Each must exit non-zero
 # and print the expected `RangeViolated: ... must be in Int range 0 ..= 3`,
 # after the in-range use before it and never reaching the line after it.
+# A generic of another package that builds a range-typed field, or assigns
+# into one, names the field too: the name travels with the body in the
+# package's interface (D1734).
 # `range_refinement_self_test.l` covers the same cases in-process on dotnet
 # and the JVM; native cannot catch a panic, so this runs the program.
 # With no arguments it checks dotnet, jvm and native.
@@ -173,7 +176,109 @@ for spec in "${cases[@]}"; do
   done
 done
 
+# A generic of an imported library, specialised in the application.
+mkdir -p "$work/lib/src" "$work/app/src"
+cat > "$work/lib/lyric.toml" <<'TOML'
+[package]
+name = "RangeLib"
+version = "0.1.0"
+
+[project]
+name = "RangeLib"
+output = "single"
+output_assembly = "RangeLib.dll"
+
+[project.packages]
+"RangeLib" = "src/lib.l"
+TOML
+cat > "$work/lib/src/lib.l" <<'LYR'
+package RangeLib
+
+pub record Slot {
+  pub i: Int range 0 ..= 3
+}
+
+pub ref record Dial {
+  pub var level: Int range 0 ..= 3
+}
+
+pub func slotOf[T](tag: in T, n: in Int): Slot = Slot(i = n)
+
+pub func bumpDial[T](tag: in T, d: in Dial, n: in Int): Unit {
+  d.level += n
+}
+LYR
+cat > "$work/app/lyric.toml" <<'TOML'
+[package]
+name = "RangeApp"
+version = "0.1.0"
+
+[project]
+name = "RangeApp"
+output = "single"
+output_assembly = "RangeApp.dll"
+
+[project.packages]
+"RangeApp" = "src/app.l"
+
+[dependencies]
+"RangeLib" = { path = "../lib" }
+TOML
+
+imported=(
+  "construct|val ok = slotOf(\"a\", 2)|val bad = slotOf(\"a\", 10)|RangeViolated: Slot field i must be in Int range 0 ..= 3"
+  "compound|val d = Dial(level = 1)|bumpDial(\"a\", d, 10)|RangeViolated: Dial field level must be in Int range 0 ..= 3"
+)
+for spec in "${imported[@]}"; do
+  IFS='|' read -r name before failing expected <<<"$spec"
+  {
+    echo "package RangeApp"
+    echo
+    echo "import RangeLib"
+    echo
+    echo "func main(): Int {"
+    echo "  $before"
+    echo "  println(\"before\")"
+    echo "  $failing"
+    echo "  println(\"unreachable\")"
+    echo "  return 0"
+    echo "}"
+  } > "$work/app/src/app.l"
+  for target in "${targets[@]}"; do
+    rm -rf "$work/lib/bin" "$work/app/bin" "$work/imported-out"
+    mkdir -p "$work/imported-out"
+    out="$work/imported-out/$(basename "$(out_name "$target" RangeApp)")"
+    # A native build compiles a path dependency from source; the others read its built library.
+    if [[ "$target" != native ]] &&
+      ! "$lyric_bin" build --manifest "$work/lib/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+      echo "::error::the imported library failed to build on --target $target" >&2
+      cat "$work/build.log" >&2
+      fail=1
+      continue
+    fi
+    if ! "$lyric_bin" build --manifest "$work/app/lyric.toml" --target "$target" -o "$out" >"$work/build.log" 2>&1; then
+      echo "::error::imported case '$name' failed to build on --target $target" >&2
+      cat "$work/build.log" >&2
+      fail=1
+      continue
+    fi
+    if [[ "$target" == dotnet ]]; then
+      cp "$work/lib/bin/RangeLib.dll" "$work/imported-out/"
+    fi
+    set +e
+    run_built "$target" "$out" >"$work/run.log" 2>&1
+    status=$?
+    set -e
+    if [[ $status -eq 0 ]] || ! grep -qF "$expected" "$work/run.log" ||
+      ! grep -q "^before" "$work/run.log" || grep -q "unreachable" "$work/run.log"; then
+      echo "::error::imported case '$name' on --target $target: expected '$expected' (exit $status)" >&2
+      cat "$work/run.log" >&2
+      fail=1
+    fi
+  done
+done
+
 if [[ $fail -ne 0 ]]; then
   exit 1
 fi
-echo "inline range panics (${#cases[@]} cases) on: ${targets[*]}"
+echo "inline range panics (${#cases[@]} cases, ${#imported[@]} imported) on: ${targets[*]}"

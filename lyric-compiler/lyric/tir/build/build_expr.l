@@ -4394,7 +4394,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
     case EIndex(r, idxs) -> buildIndexRead(env, e, ty, r, idxs)
     case EMatch(scrut, arms) -> buildMatch(env, e, ty, scrut, arms)
     case ELambda(ps, b) -> buildLambda(env, e, ty, ps, b)
-    case EAssign(t, op, v) -> buildAssign(env, e, t, op, v)
+    case EAssign(t, op, v) -> buildAssign(env, e, t, op, v, e.nodeId)
     case ERange(_) -> uncoveredExpr(env, e, "a range")
     case ESelf -> match lookupLocal(env, "self") {
       // A clause an `impl` inherits types `self` as its interface (#10566): the member's concrete receiver is
@@ -5260,7 +5260,7 @@ func buildStmtHere(env: in BuildEnv, s: in Statement): Option[TStmt] {
           env.recordSums.add(sum.nodeId, true)
           env.settled.add(sum.nodeId, tty)
           val ae = Expr(kind = EAssign(target = t, op = AssEq, value = sum), span = s.span, nodeId = freshNodeId(env).id)
-          return match buildAssign(env, ae, t, AssEq, sum) {
+          return match buildAssign(env, ae, t, AssEq, sum, s.nodeId) {
             case Some(x) -> Some(value = stmtOf(s, TsExpr(expr = x)))
             case None -> None
           }
@@ -5268,7 +5268,7 @@ func buildStmtHere(env: in BuildEnv, s: in Statement): Option[TStmt] {
         case None -> ()
       }
       val ae = Expr(kind = EAssign(target = t, op = op, value = v), span = s.span, nodeId = freshNodeId(env).id)
-      match buildAssign(env, ae, t, op, v) {
+      match buildAssign(env, ae, t, op, v, s.nodeId) {
         case Some(x) -> Some(value = stmtOf(s, TsExpr(expr = x)))
         case None -> None
       }
@@ -9192,7 +9192,10 @@ func assignKindOf(op: in AssignOp): AssignKind {
 
 /// `target op= value`: the place and the value converted to the place's type.  The
 /// result is a `Unit` node (`XAssign`).
-func buildAssign(env: in BuildEnv, e: in Expr, target: in Expr, op: in AssignOp, value: in Expr): Option[TExpr] {
+/// `siteNode` is the node the checker keyed the assignment's sites by: the statement's for `a += b` as a statement.
+func buildAssign(
+  env: in BuildEnv, e: in Expr, target: in Expr, op: in AssignOp, value: in Expr, siteNode: in Int
+): Option[TExpr] {
   match target.kind {
     case EMember(r, name) -> {
       if isHostValue(env, r) {
@@ -9208,7 +9211,13 @@ func buildAssign(env: in BuildEnv, e: in Expr, target: in Expr, op: in AssignOp,
     }
     case _ -> ()
   }
-  val place = match buildPlace(env, target) { case Some(p) -> p; case None -> return None }
+  val built = match buildPlace(env, target) { case Some(p) -> p; case None -> return None }
+  val place = TPlace(
+    ty = built.ty,
+    kind = built.kind,
+    span = built.span,
+    rangeSubject = mapGet(env.ctx.tbl.rangeCompoundSites, siteNode)
+  )
   // A value the checker left open (`item = None` into a field of a generic protected type) is the place's type.
   match op {
     case AssEq -> match unparen(value).kind {
@@ -9251,7 +9260,7 @@ pub func convKindOf(from: in Ty, to: in Ty): Option[ConvKind] {
   }
   match to {
     case TNullable(inner) -> if tyEq(from, inner) { return Some(value = CvLiftNullable) }
-    case TRefined(u, _, _, _, _, _) -> if tyEq(from, u) { return Some(value = CvRangeCheck) }
+    case TRefined(u, _, _, _, _, _) -> if tyEq(from, u) { return Some(value = CvRangeCheck(subject = None)) }
     case _ -> ()
   }
   match from {
@@ -9275,7 +9284,12 @@ func isNullableAsOption(env: in BuildEnv, from: in Ty, to: in Ty): Bool {
 func convertNode(env: in BuildEnv, t: in TExpr, to: in Ty, k: in ConvKind): TExpr {
   val ifaceArgs: List[Ty] = match to { case TNamed(_, a) -> a; case _ -> newList() }
   val inner = match k { case CvUpcast(iface) -> wrapForeign(env, t, iface, ifaceArgs); case _ -> t }
-  TExpr(id = freshNodeId(env), ty = to, span = t.span, kind = XConvert(kind = k, inner = inner))
+  // A range check names the position the checker recorded for the value (`SymbolTable.rangeCheckSites`, #8031).
+  val kind: ConvKind = match k {
+    case CvRangeCheck(_) -> CvRangeCheck(subject = mapGet(env.ctx.tbl.rangeCheckSites, t.id.id))
+    case _ -> k
+  }
+  TExpr(id = freshNodeId(env), ty = to, span = t.span, kind = XConvert(kind = kind, inner = inner))
 }
 
 /// `t` inside its adapter when its type gets `iface` from an `impl` of another package's type (#10456): the adapter
@@ -9420,7 +9434,7 @@ func convertValue(env: in BuildEnv, t: in TExpr, ty: in Ty): Option[TExpr] {
   match ty {
     case TRefined(TPrim(TPFloat), _, _, _, _, _) -> if isDoubleLiteral(t) {
       match convertValue(env, t, TPrim(kind = TPFloat)) {
-        case Some(c) -> return Some(value = convertNode(env, c, ty, CvRangeCheck))
+        case Some(c) -> return Some(value = convertNode(env, c, ty, CvRangeCheck(subject = None)))
         case None -> ()
       }
     }
@@ -10736,12 +10750,17 @@ func placeInSourceOrder(env: in BuildEnv, pl: in TPlace, order: in Int, hoisted:
     case PlField(recv, f) -> if isPlaceLike(recv) {
       pl
     } else {
-      TPlace(ty = pl.ty, kind = PlField(recv = hoistOperand(env, recv, order, hoisted), field = f), span = pl.span)
+      TPlace(
+        ty = pl.ty,
+        kind = PlField(recv = hoistOperand(env, recv, order, hoisted), field = f),
+        span = pl.span,
+        rangeSubject = pl.rangeSubject
+      )
     }
     case PlIndex(recv, idx, how) -> {
       val r = if isPlaceLike(recv) { recv } else { hoistOperand(env, recv, order, hoisted) }
       val i = if isPlaceLike(idx) { idx } else { hoistOperand(env, idx, order, hoisted) }
-      TPlace(ty = pl.ty, kind = PlIndex(recv = r, idx = i, how = how), span = pl.span)
+      TPlace(ty = pl.ty, kind = PlIndex(recv = r, idx = i, how = how), span = pl.span, rangeSubject = pl.rangeSubject)
     }
     case _ -> pl
   }

@@ -877,12 +877,12 @@ pub record SymbolTable {
   valueGenericBodies: List[Int]
   /// Non-empty while checking a member of a protected type, whose body is checked again at each length (D178).
   perLengthBodies: List[Int]
-  /// Values flowing into an inline range type at a position nothing else
-  /// checks, keyed by the value's span (`RangeCheckSite`, #8031).
-  rangeCheckSites: Map[String, RangeCheckSite]
-  /// Compound assignments (`r.f += 1`) whose target is a range-refined
-  /// field or element, keyed by the assignment's span (#8031).
-  rangeCompoundSites: Map[String, RangeCheckSite]
+  /// The name a failed range check gives a value flowing into an inline range type at a position nothing else
+  /// checks, keyed by the value's node (#8031).  `Lyric.Tir.Build` writes it on the conversion (D1734).
+  rangeCheckSites: Map[Int, String]
+  /// Compound assignments (`r.f += 1`) whose target is a range-refined field or element, keyed by the
+  /// assignment's node (#8031).  `Lyric.Tir.Build` writes it on the place.
+  rangeCompoundSites: Map[Int, String]
   /// A place read (`a`, `r.f`, `xs[i]`) of array type, keyed by its `NodeId`:
   /// storing it anywhere copies it (D167).  A read whose consumer only
   /// inspects the array (an index receiver, `.length`, an `==` operand, an

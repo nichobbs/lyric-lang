@@ -8368,13 +8368,20 @@ func recordWideningSite(tbl: in SymbolTable, target: in Type, src: in Type, e: i
 /// checked by `Lyric.ContractElaborator.insertRangeChecks`.
 pub func noteRangeSlot(tbl: in SymbolTable, slot: in Type, e: in Expr, subject: in String): Unit {
   match slot {
-    case TyRefined(_, lo, hi, inc, src) -> {
+    case TyRefined(_, _, _, _, _) -> {
       if isNoSourceSpan(e.span) {
         return
       }
-      val key = recordCopySiteKey(e.span)
-      if not tbl.rangeCheckSites.containsKey(key) {
-        tbl.rangeCheckSites.add(key, RangeCheckSite(subject = subject, source = src, lo = lo, hi = hi, hiInclusive = inc))
+      // A parenthesised value is built as the expression inside, so the name is recorded on both.
+      var cur = e
+      while true {
+        if cur.nodeId != 0 and not tbl.rangeCheckSites.containsKey(cur.nodeId) {
+          tbl.rangeCheckSites.add(cur.nodeId, subject)
+        }
+        match cur.kind {
+          case EParen(inner) -> cur = inner
+          case _ -> break
+        }
       }
     }
     case _ -> ()
@@ -8430,15 +8437,11 @@ func noteCaseRangeAgainstExpected(
 
 /// A compound assignment (`r.f += 1`) to a range-refined field or element:
 /// the result is checked (#8031).
-func noteRangeCompound(tbl: in SymbolTable, slot: in Type, assignSpan: in Span, subject: in String): Unit {
+func noteRangeCompound(tbl: in SymbolTable, slot: in Type, assignNode: in Int, subject: in String): Unit {
   match slot {
-    case TyRefined(_, lo, hi, inc, src) -> {
-      if isNoSourceSpan(assignSpan) {
-        return
-      }
-      val key = recordCopySiteKey(assignSpan)
-      if not tbl.rangeCompoundSites.containsKey(key) {
-        tbl.rangeCompoundSites.add(key, RangeCheckSite(subject = subject, source = src, lo = lo, hi = hi, hiInclusive = inc))
+    case TyRefined(_, _, _, _, _) -> {
+      if assignNode != 0 and not tbl.rangeCompoundSites.containsKey(assignNode) {
+        tbl.rangeCompoundSites.add(assignNode, subject)
       }
     }
     case _ -> ()
@@ -8456,12 +8459,12 @@ pub func noteRangeAssign(
   op: in AssignOp,
   targetType: in Type,
   value: in Expr,
-  assignSpan: in Span,
+  assignNode: in Int,
 ): Unit {
   match rangeTargetSubject(sc, target) {
     case Some(subj) -> match op {
       case AssEq -> noteRangeSlot(tbl, targetType, value, subj)
-      case _ -> noteRangeCompound(tbl, targetType, assignSpan, subj)
+      case _ -> noteRangeCompound(tbl, targetType, assignNode, subj)
     }
     case None -> ()
   }
@@ -23008,7 +23011,7 @@ func inferExprCore(
         recordUnsignedWidening(tbl, targetType, valueType, value)
         noteCallExpected(tbl, value, targetType)
       }
-      noteRangeAssign(sc, tbl, target, op, targetType, value, e.span)
+      noteRangeAssign(sc, tbl, target, op, targetType, value, e.nodeId)
       if stringPlusAssign {
         reportNullableUse(diag, valueType, "concatenation", value.span)
       }
