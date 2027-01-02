@@ -271,6 +271,10 @@ cp "$work/where/bin/WhereLib.dll" "$work/whereout/"
 got="$(cd "$work/whereout" && dotnet exec WhereApp.dll)"
 want=$'main.l:7\nno caller\nmain.l:10\nmain.l:11\nmain.l:12'
 [ "$got" = "$want" ] || { echo "::error::call.caller across packages: got '$got', want '$want'"; exit 1; }
+"$lyric_bin" build --manifest "$work/where/lyric.toml" --target jvm >/dev/null
+"$lyric_bin" build --manifest "$work/whereapp/lyric.toml" --target jvm >/dev/null
+got="$(cd "$work/whereapp/bin" && java -jar WhereApp.dll)"
+[ "$got" = "$want" ] || { echo "::error::call.caller across packages on jvm: got '$got', want '$want'"; exit 1; }
 
 # What a consumer evaluates may read the library's private `val`s and call its private functions: defaults, generic
 # bodies and generic contracts (#10319).  The interface declares them hidden.

@@ -4118,8 +4118,8 @@ The following are specified but not yet fully woven:
 - `call.caller` (`Option[Std.SourceLoc.SourceLoc]`, docs/26 §4.3, D1720) is
   the position of the direct call that entered the function (the file's name
   without its directory, line and column), and `None` when it was reached
-  through a function value or an interface, from host code, as an entry point,
-  or, for a generic or dot-named function of a compiled library, at all.
+  through a function value or an interface, from host code or as an entry
+  point.
 - `pub aspect` templates and consumer-side instantiation
   (`aspect X from Pkg.Y`) — parsed by the compiler but the weaver
   does not act on them.

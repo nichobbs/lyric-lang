@@ -177,8 +177,7 @@ the value reads `Some(ms)` after `proceed` returns and `None` before
 `Option[SourceLoc]` (`Std.SourceLoc`) of the direct call that entered the
 function: the file's name, line and column, so a log line can say which call
 site reached a handler.  It is `None` for a call through a function value or an
-interface, from host code or as an entry point, and for a generic or dot-named
-function of a compiled library.  An unknown field is an **A0043** weave-time
+interface, from host code or as an entry point.  An unknown field is an **A0043** weave-time
 diagnostic naming the field and listing the recognised ones.
 
 **`config {}` injection.** A field may be a numeric range

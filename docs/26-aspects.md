@@ -321,7 +321,7 @@ weave site:
 | `call.shortName` | `String` | Short target name (`handleRequest`) |
 | `call.modulePath` | `String` | Package containing the target |
 | `call.sourceLocation` | `String` | `"<packagePath>:<line>"` of the target's definition (e.g. `"My.Pkg:42"`).  When `packagePath` is empty the weaver substitutes `"<unknown>:<line>"`. |
-| `call.caller` | `Option[SourceLoc]` | The position of the direct call that entered the function (D1720).  `None` for a call through a function value or an interface, from host code or an entry point, and for a generic or dot-named function of a compiled library. |
+| `call.caller` | `Option[SourceLoc]` | The position of the direct call that entered the function (D1720).  `None` for a call through a function value or an interface, from host code or an entry point. |
 | `call.annotations` | `slice[String]` | Short names of the matched function's annotations (e.g. `["deprecated", "public_api"]`).  The weaver materialises these as string literals, not full `Annotation` objects, so annotation arguments are not accessible here. |
 | `call.elapsed` | `Option[Int]` | `Some(ms)` after `proceed` returns; `None` before `proceed` is called or if the body never calls `proceed`. The earlier zero-sentinel was rejected as a footgun (Q-aspects-003).  Wired in #1298 (D100): the weaver materialises a `var __lyric_call_elapsed: Option[Int] = None` prelude and rewrites each `proceed(args)` into a block that captures `Std.Time.monotonicNanos()` around the target call and assigns `Some(ms)` after it returns; `import Std.Time` is auto-injected (deduplicated) into the woven file. |
 | `call.aspect` | `String` | The current aspect's name (useful when one helper serves several aspects) |
