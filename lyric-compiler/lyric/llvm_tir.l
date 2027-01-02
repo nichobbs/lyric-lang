@@ -1320,9 +1320,14 @@ func primN(k: in TPrimKind): NType {
 /// The LLVM type of a scalar `Ty`; None for anything this slice does not lower.
 func tyToN(env: in TirLowerEnv, t: in Ty): Option[NType] {
   match t {
-    // A `T?` of a reference type is that reference, `null` being absent (D1711).  A nullable scalar has no native form.
+    // A `T?` of a reference type is that reference, `null` being absent (D1711); of a value type, a
+    // reference-counted box holding the value, or `null` (D1733).
     case TNullable(inner) -> match tyToN(env, inner) {
-      case Some(n) -> if isRefN(n) { Some(value = n) } else { None }
+      case Some(n) -> if isRefN(n) {
+        Some(value = n)
+      } else {
+        match nullableBoxLayout(env, t) { case Some(lay) -> Some(value = lay.ty); case None -> None }
+      }
       case None -> None
     }
     case TPrim(k) -> Some(value = primN(k))
@@ -2063,6 +2068,19 @@ func funcType(env: in TirLowerEnv, t: in Ty): Option[NType] {
       None
     }
   }
+}
+
+/// The layout of the box a `T?` of a value type `T` is held in, the one-element tuple `(T)`; None when `t` is not
+/// such a `T?` (a reference `T?` is the reference itself) or the layout is not registered yet (D1733).
+func nullableBoxLayout(env: in TirLowerEnv, t: in Ty): Option[TirRecLayout] {
+  val inner = match t { case TNullable(i) -> i; case _ -> return None }
+  match tyToN(env, inner) {
+    case Some(n) -> if isRefN(n) { return None }
+    case None -> return None
+  }
+  val elems: List[Ty] = newList()
+  elems.add(inner)
+  tupleLayout(env, TTuple(elems = elems))
 }
 
 /// The layout of a tuple type.  A tuple whose layout the code generator has not registered yet
@@ -8901,7 +8919,14 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
     }
     case CvUserdataSlot -> lowerExpr(c, inner)
-    case CvLiftNullable -> lowerExpr(c, inner)
+    case CvLiftNullable -> match nullableBoxLayout(c.env, e.ty) {
+      case Some(lay) -> {
+        val boxed: List[TExpr] = newList()
+        boxed.add(inner)
+        constructWith(c, lay, boxed)
+      }
+      case None -> lowerExpr(c, inner)
+    }
     case CvNullableToOption -> lowerNullableToOption(c, e, inner)
     case CvRangeCheck -> lowerRangeCheck(c, e, inner)
     // A function that never returns used as one with another result: the closure is the same, only its type differs.
@@ -9206,7 +9231,8 @@ func lowerIf(c: in LCtx, e: in TExpr, cond: in TExpr, t: in TExpr, el: in Option
   }
 }
 
-/// `a ?? b` over a nullable reference: `a` when it is not `null`, else `b`.  Either way the result is owned.
+/// `a ?? b` over a `T?`: `a` when it is not `null` (unboxed when `T` is a value type), else `b`.  Either way
+/// the result is owned.
 func lowerCoalesce(c: in LCtx, l: in TExpr, r: in TExpr): Val {
   val lv = borrow(c, lowerExpr(c, l))
   if not isRefN(lv.ty) {
@@ -9219,7 +9245,11 @@ func lowerCoalesce(c: in LCtx, l: in TExpr, r: in TExpr): Val {
   val endL = newLabel(c, "coalesce.end")
   c.insns.add(NCondBr(cond = NLocal(name = missing), thenLabel = noneL, elseLabel = presentL))
   startBlock(c, presentL)
-  val kept = own(c, lv)
+  // A value `T?` is read out of its box (`b` is a `T`, T0035).
+  val kept = match nullableBoxLayout(c.env, l.ty) {
+    case Some(lay) -> own(c, loadTupleElem(c, lay, lv.value, 0))
+    case None -> own(c, lv)
+  }
   val keptEnd = curBlock(c)
   c.insns.add(NBr(label = endL))
   startBlock(c, noneL)
@@ -9233,8 +9263,8 @@ func lowerCoalesce(c: in LCtx, l: in TExpr, r: in TExpr): Val {
   val inc: List[NPhiIncoming] = newList()
   inc.add(NPhiIncoming(value = kept.value, label = keptEnd))
   inc.add(NPhiIncoming(value = other.value, label = otherEnd))
-  c.insns.add(NPhi(dest = d, ty = lv.ty, incoming = inc))
-  Val(ty = lv.ty, value = NLocal(name = d), owned = true)
+  c.insns.add(NPhi(dest = d, ty = kept.ty, incoming = inc))
+  Val(ty = kept.ty, value = NLocal(name = d), owned = isRefN(kept.ty))
 }
 
 /// A `T?` as an `Option[T]` (D1711): `None` when it is null, else `Some` of the reference.
@@ -9267,7 +9297,10 @@ func lowerNullableToOption(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
   c.insns.add(NBr(label = joinL))
   startBlock(c, someL)
   val vals: List[Val] = newList()
-  vals.add(v)
+  match nullableBoxLayout(c.env, inner.ty) {
+    case Some(lay) -> vals.add(loadTupleElem(c, lay, v.value, 0))
+    case None -> vals.add(v)
+  }
   val someV = own(c, buildCaseFromVals(c, TirCaseRef(unionId = optId, index = 0), ul, vals))
   c.insns.add(NStore(ty = ul.ty, value = someV.value, ptr = NLocal(name = slot)))
   c.insns.add(NBr(label = joinL))

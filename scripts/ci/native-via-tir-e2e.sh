@@ -1450,17 +1450,9 @@ check_wire_fixture wires3 '4\nhello x5\n'
 check_wire_fixture wires4 '0\ncfg0! 2 cfg02 2\ncfg1! 2 cfg12 4\ncfg2! 2 cfg22 6\n'
 echo "wires on native: ok"
 
-# A nullable value type has no native form yet (#10629): the build refuses it and says so.
-if "$lyric_bin" build --target native --via-tir scripts/ci/native-via-tir/rejects/nullable_scalar.l -o "$work/ns" > "$work/ns.out" 2>&1; then
-  echo "::error::a native build of an Int? parameter succeeded; if native now lowers it, update this check"
-  exit 1
-fi
-grep -q 'N0007.*Int?.*#10629' "$work/ns.out" || {
-  cat "$work/ns.out"
-  echo "::error::the refusal of an Int? parameter does not name the limitation (#10629)"
-  exit 1
-}
-echo "nullable scalar refusal: ok"
+# A nullable value type (`Int?`) is a boxed value or null (D1733, #10629), released like any heap value.
+check_wire_fixture nullable_scalar '7\nnone\n9\nR(n = None, b = None)\n[None]\n'
+echo "nullable scalar on native: ok"
 
 # An aspect's `config` read from the environment (docs/26 section 8, D1695).
 LYRIC_BIN="$lyric_bin" bash scripts/ci/aspect-config-env.sh native
