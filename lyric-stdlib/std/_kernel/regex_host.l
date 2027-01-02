@@ -1,6 +1,6 @@
 //! std/_kernel/regex_host.l — .NET kernel boundary for System.Text.RegularExpressions.
 //!
-//! Provides hostCompile, hostIsMatch, hostMatchOne, and hostReplace over the
+//! Provides hostCompile, hostIsMatch, hostMatchOne, hostReplace and hostIsTimeout over the
 //! BCL Regex class.  Every compiled pattern carries a 1-second match timeout
 //! by default (via the Regex(string, RegexOptions, TimeSpan) overload).  A
 //! catastrophic-backtracking pattern like `(a+)+$` against adversarial input
@@ -22,7 +22,7 @@ import Std.Core
 
 extern type Regex = "System.Text.RegularExpressions.Regex"
 
-extern type Match = "System.Text.RegularExpressions.Match"
+extern type NetMatch = "System.Text.RegularExpressions.Match"
 
 extern type TimeSpan = "System.TimeSpan"
 
@@ -71,21 +71,27 @@ pub func hostIsMatch(r: in Regex, input: in String): Bool {
   r.IsMatch(input)
 }
 
-pub func hostMatchOne(r: in Regex, input: in String): Match {
-  r.Match(input)
+/// The first match of a search: `index` and `length` count UTF-16 units, the units of a dotnet `String`.
+/// A search that finds nothing has `success = false`, zero positions and an empty `value`.
+pub record HostMatch {
+  success: Bool
+  index: Int
+  length: Int
+  value: String
+}
+
+pub func hostMatchOne(r: in Regex, input: in String): HostMatch {
+  val m: NetMatch = r.Match(input)
+  HostMatch(success = m.Success, index = m.Index, length = m.Length, value = m.Value)
 }
 
 pub func hostReplace(r: in Regex, input: in String, replacement: in String): String {
   r.Replace(input, replacement)
 }
 
-// ─── Match inspection ────────────────────────────────────────────────────────
-//
-// Direct method-style works on a `Match` value obtained from `hostMatchOne`:
-//   m.success  — Match.Success (Bool)
-//   m.value    — Match.Value   (String — full match text)
-//   m.length   — Match.Length  (Int)
-//   m.index    — Match.Index   (Int)
-//
-// Group access (m.Groups[i]) needs an indexer into a non-array container
-// and is deferred until GroupCollection.get_Item is wired cleanly.
+// ─── Time-out classification ─────────────────────────────────────────────────
+/// True when a caught panic is `RegexMatchTimeoutException`.  The type name is checked first because the
+/// runtime can localise the message; the message check covers a caller that only has the text.
+pub func hostIsTimeout(typeName: in String, message: in String): Bool {
+  typeName.endsWith("RegexMatchTimeoutException") or message.startsWith("The Regex engine has timed out")
+}

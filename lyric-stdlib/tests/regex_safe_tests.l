@@ -114,6 +114,89 @@ func testReDoSTimeoutFires(): Unit {
   assertTrue(caught, "ReDoS-timeout: expected a Bug from the engine (timeout) — got a clean return instead")
 }
 
+// `tryMatchOne` answers with one record on every target; the positions are in the units `substring` takes.
+func testMatchRecord(): Unit {
+  val input = "é€ xx!"
+  match Rx.tryCompile("x+") {
+    case Err(e) -> assertTrue(false, Rx.errorMessage(e))
+    case Ok(r) -> {
+      match Rx.tryMatchOne(r, input) {
+        case Ok(m) -> {
+          assertTrue(m.success, "a match is reported")
+          assertTrue(input.substring(m.index, m.length) == "xx", "the positions slice out the match")
+          assertTrue(m.value == "xx", "the matched text")
+        }
+        case Err(e) -> assertTrue(false, Rx.errorMessage(e))
+      }
+      match Rx.tryMatchOne(r, "none here") {
+        case Ok(m) -> assertTrue(
+          not m.success and m.index == 0 and m.length == 0 and m.value == "",
+          "no match is an empty record"
+        )
+        case Err(e) -> assertTrue(false, Rx.errorMessage(e))
+      }
+    }
+  }
+}
+
+// #10621: the words of a time-out inside the pattern do not make an invalid pattern a time-out.
+func testPatternTextIsNotATimeout(): Unit {
+  var checked = 0
+  for bad in ["(time-out", "(timed out"] {
+    match Rx.tryCompile(bad) {
+      case Err(e) -> match e {
+        case RegexBug(_) -> ()
+        case TimedOut(_) -> assertTrue(false, "invalid pattern should not be a timeout: " + bad)
+      }
+      case Ok(_) -> assertTrue(false, "the pattern is invalid: " + bad)
+    }
+    try {
+      val compiled = Re.compile(bad)
+      assertTrue(Re.isMatch(compiled, bad) and false, "the pattern is invalid: " + bad)
+    } catch Bug as b {
+      assertTrue(not Re.isTimeout(b.message), "not a time-out: " + b.message)
+      checked = checked + 1
+    }
+  }
+  assertTrue(checked == 2, "both compiles panicked")
+}
+
+// A real time-out is still reported as one, by the throwing API's message and by the Result API.
+func testRealTimeoutIsClassified(): Unit {
+  var hostile = ""
+  var i = 0
+  while i < 30 {
+    hostile = hostile + "a"
+    i = i + 1
+  }
+  hostile = hostile + "b"
+  match Rx.tryCompile("((a+)+)+$") {
+    case Err(e) -> assertTrue(false, Rx.errorMessage(e))
+    case Ok(r) -> {
+      match Rx.tryIsMatch(r, hostile) {
+        case Err(e) -> match e {
+          case TimedOut(_) -> ()
+          case RegexBug(m) -> assertTrue(false, "expected a time-out, got " + m)
+        }
+        case Ok(_) -> assertTrue(false, "expected a time-out from tryIsMatch")
+      }
+      match Rx.tryReplace(r, hostile, "x") {
+        case Err(e) -> match e {
+          case TimedOut(_) -> ()
+          case RegexBug(m) -> assertTrue(false, "expected a time-out, got " + m)
+        }
+        case Ok(_) -> assertTrue(false, "expected a time-out from tryReplace")
+      }
+    }
+  }
+  try {
+    val r = Re.compileWithTimeout("((a+)+)+$", 0.5)
+    assertTrue(Re.isMatch(r, hostile) and false, "expected a time-out from isMatch")
+  } catch Bug as b {
+    assertTrue(Re.isTimeout(b.message), "the panic message is a time-out: " + b.message)
+  }
+}
+
 func main(): Unit {
   testErrorMessageTimedOut()
   testErrorMessageRegexBug()
@@ -123,5 +206,8 @@ func main(): Unit {
   testReplaceSuccess()
   testCompileWithTimeoutSmoke()
   testReDoSTimeoutFires()
+  testMatchRecord()
+  testPatternTextIsNotATimeout()
+  testRealTimeoutIsClassified()
   println("regex_safe_tests: ok")
 }

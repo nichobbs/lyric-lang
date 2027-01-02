@@ -27,8 +27,9 @@
 //! finished on its own, so it needed a process-wide concurrency cap (#6576).
 //! A stopped match needs neither.
 //!
-//! The panic message contains "time-out", which `Std.Regex.isTimeout` and
-//! `Std.RegexSafe` use to classify the failure as `TimedOut`. Any other fault
+//! A time-out panics with "<operation> exceeded its configured time-out of
+//! <n>ms", which `hostIsTimeout` recognises by its start, so a pattern or a
+//! replacement that contains those words is not taken for one. Any other fault
 //! the engine raises (for example an out-of-range `$n` in a replacement)
 //! propagates unchanged.
 //!
@@ -52,7 +53,7 @@ import Std.Core
 // java.util.regex.Matcher — stateful match cursor (existing JDK type).
 extern type JPattern = "java.util.regex.Pattern"
 
-extern type Match = "java.util.regex.Matcher"
+extern type Matcher = "java.util.regex.Matcher"
 
 extern type JCharSequence = "java.lang.CharSequence"
 
@@ -113,16 +114,13 @@ func secondsToDeadlineMs(seconds: in Double): Long {
 val clockCheckInterval: Int = 1024
 
 // The match input as a `CharSequence` that enforces `deadlineNanos` from its
-// own `charAt` while `armed`. One instance per operation, confined to the
-// calling thread, so the counters need no synchronisation. Disarmed once the
-// operation returns, so a `Matcher` handed back by `hostMatchOne` can still be
-// inspected afterwards.
+// own `charAt`. One instance per operation, confined to the calling thread, so
+// the counters need no synchronisation.
 ref record DeadlineChars {
   text: String
   op: String
   timeoutMs: Long
   deadlineNanos: Long
-  var armed: Bool
   var reads: Int
 }
 
@@ -136,7 +134,7 @@ impl JCharSequence for DeadlineChars {
     if self.reads >= clockCheckInterval {
       self.reads = 0
       // Subtraction, not `>`, so the comparison survives `nanoTime` wrap.
-      if self.armed and JSystem.nanoTime() - self.deadlineNanos > 0i64 {
+      if JSystem.nanoTime() - self.deadlineNanos > 0i64 {
         panic(timeoutMessage(self.op, self.timeoutMs))
       }
     }
@@ -164,22 +162,34 @@ func armedInput(input: in String, op: in String, timeoutMs: in Long): DeadlineCh
     op = op,
     timeoutMs = timeoutMs,
     deadlineNanos = JSystem.nanoTime() + timeoutMs * 1000000i64,
-    armed = true,
     reads = 0
   )
 }
 
-// Deadline-exceeded message: MUST contain the literal substring "time-out"
-// (see the module header).
+val isMatchOp: String = "regex match"
+
+val matchOneOp: String = "regex match-one"
+
+val replaceOp: String = "regex replace"
+
+val timeoutPhrase: String = " exceeded its configured time-out of "
+
+// Deadline-exceeded message: `hostIsTimeout` recognises it by its start.
 func timeoutMessage(op: in String, timeoutMs: in Long): String {
-  op + " exceeded its configured time-out of " + timeoutMs.toString() + "ms"
+  op + timeoutPhrase + timeoutMs.toString() + "ms"
+}
+
+/// True when a caught panic is this kernel's time-out.
+pub func hostIsTimeout(typeName: in String, message: in String): Bool {
+  message.startsWith(isMatchOp + timeoutPhrase) or message.startsWith(matchOneOp + timeoutPhrase) or
+    message.startsWith(replaceOp + timeoutPhrase)
 }
 
 // ─── Match operations ────────────────────────────────────────────────────────
 /// True when `input` contains at least one match: Pattern.matcher + find(),
 /// bounded by `r`'s compiled-in timeout.
 pub func hostIsMatch(r: in Regex, input: in String): Bool {
-  matchFind(r.pattern, armedInput(input, "regex match", r.timeoutMs))
+  matchFind(r.pattern, armedInput(input, isMatchOp, r.timeoutMs))
 }
 
 func matchFind(p: in JPattern, input: in DeadlineChars): Bool {
@@ -187,38 +197,37 @@ func matchFind(p: in JPattern, input: in DeadlineChars): Bool {
   m.find()
 }
 
-/// First-match cursor: Pattern.matcher advanced by one find(), so
-/// group()/start()/end() on the returned Matcher describe the first match
-/// (mirroring .NET's Regex.Match, whose result is already positioned).
-/// The find() is bounded by `r`'s compiled-in timeout; later operations on
-/// the returned Matcher are not.
-pub func hostMatchOne(r: in Regex, input: in String): Match {
-  var chars = armedInput(input, "regex match-one", r.timeoutMs)
-  val m = r.pattern.matcher(chars)
-  advanceToFirstMatch(m)
-  chars.armed = false
-  m
+/// The first match of a search: `index` and `length` count UTF-16 units, the units of a JVM `String`.
+/// A search that finds nothing has `success = false`, zero positions and an empty `value`.
+pub record HostMatch {
+  success: Bool
+  index: Int
+  length: Int
+  value: String
 }
 
-// The find() result is bound to `_` (a bare discarded call would be elided
-// entirely, #5379); "no match found" is observable on the Matcher itself.
-func advanceToFirstMatch(m: in Match): Unit {
-  val _ = m.find()
+/// First match, found by one `find()` bounded by `r`'s compiled-in timeout.
+pub func hostMatchOne(r: in Regex, input: in String): HostMatch {
+  firstMatch(r.pattern.matcher(armedInput(input, matchOneOp, r.timeoutMs)))
+}
+
+func firstMatch(m: in Matcher): HostMatch {
+  if m.find() {
+    val start: Int = m.start()
+    val value: String = m.group()
+    HostMatch(success = true, index = start, length = value.length, value = value)
+  } else {
+    HostMatch(success = false, index = 0, length = 0, value = "")
+  }
 }
 
 /// Replace every match of `r` in `input`: Pattern.matcher + replaceAll,
 /// bounded by `r`'s compiled-in timeout.
 pub func hostReplace(r: in Regex, input: in String, replacement: in String): String {
-  doReplace(r.pattern, armedInput(input, "regex replace", r.timeoutMs), replacement)
+  doReplace(r.pattern, armedInput(input, replaceOp, r.timeoutMs), replacement)
 }
 
 func doReplace(p: in JPattern, input: in DeadlineChars, replacement: in String): String {
   val m = p.matcher(input)
   m.replaceAll(replacement)
 }
-
-// ─── Match inspection ────────────────────────────────────────────────────────
-//
-// After hostMatchOne(r, input), the returned java.util.regex.Matcher is
-// positioned on the first match (when one exists).  Group access
-// (Matcher.group(int)) is a Phase 6 follow-up.
