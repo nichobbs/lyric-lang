@@ -140,7 +140,12 @@ pub func hostMatchOne(r: in Regex, input: in String): HostMatch {
     matched.add(cps[i])
     i = i + 1
   }
-  HostMatch(success = true, index = utf8Bytes(cps, 0, start), length = utf8Bytes(cps, start, stop), value = textOf(matched))
+  HostMatch(
+    success = true,
+    index = utf8Bytes(cps, 0, start),
+    length = utf8Bytes(cps, start, stop),
+    value = textOf(matched)
+  )
 }
 
 pub func hostReplace(r: in Regex, input: in String, replacement: in String): String {
