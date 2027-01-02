@@ -68,12 +68,7 @@ import Std.Math as Math
 import Std.JvmExceptionHost
 import Std.Regex as Rx
 // Std.RegexSafe's API is typed in terms of the raw Std.RegexHost handle
-// types (`RxKernel.Regex` / `RxKernel.Match`), so consuming it requires the
-// kernel import too — the `Match` extern alias must be in this file's extern
-// seed for the Ok-payload binding to checkcast to java.util.regex.Matcher.
-// (`Regex` is a plain Lyric record on this target as of #1103's
-// daemon-thread timeout shim, not an extern-Pattern alias — see
-// std/_kernel_jvm/regex_host.l's module header.)
+// (`Regex`), so consuming it requires the kernel import too.
 import Std.RegexHost as RxHost
 import Std.RegexSafe as RxSafe
 import Std.Http
@@ -298,7 +293,7 @@ test "Std.Regex Result-shaped API classifies invalid patterns" {
   }
 }
 
-test "Std.RegexSafe tryMatchOne returns a positioned Matcher handle" {
+test "Std.RegexSafe tryMatchOne returns a match record" {
   match RxSafe.tryCompile("a+b") {
     case Ok(r) -> {
       match RxSafe.tryMatchOne(r, "xxaab!") {
