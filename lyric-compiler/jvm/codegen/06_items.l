@@ -160,12 +160,11 @@ func tirCalleeOfCall(call: in Option[JvmFnCall]): Option[TirLower.TirCallee] {
 }
 
 /// The TIR lowering's view of the package's callable functions (docs/70 phase 4b, D930): each function the package's
-/// TIR declares, found in the code generator's signature registry under `<owner>/<name>`.
+/// TIR declares, linked through the signatures of the build's declarations (`jvmFnCall`, `jvmMethodCall`).
 func tirEnvOfPackage(
   tir: in List[TirLower.TirUnitInput],
   pkgPath: in String,
   headers: in JvmHeaders,
-  funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
   opaqueTypes: in Map[String, Bool],
   moduleVals: in Map[String, JvmType],
@@ -180,16 +179,16 @@ func tirEnvOfPackage(
   val lookups = TirLower.TirLookups(
     function = { sym: Int -> tirCalleeOfCall(jvmFnCall(headers, sym)) },
     memberKeyFunction = { key: String -> tirCalleeOfCall(jvmMemberKeyCall(headers, key)) },
-    method = { key: String ->
-      match mapGet(funcSigs, key) {
-        case Some(sig) -> Some(
+    method = { sym: Int, cls: String, name: String, argc: Int ->
+      match jvmMethodCall(headers, sym, cls, name, argc) {
+        case Some(m) -> Some(
           value = TirLower.TirCallee(
-            owner = sig.owner,
-            name = sig.jvmMethodName,
-            params = sig.params,
-            ret = sig.ret,
+            owner = m.owner,
+            name = m.name,
+            params = m.types.params,
+            ret = m.types.ret,
             isInstance = true,
-            isInterface = sig.isIface
+            isInterface = m.isIface
           )
         )
         case None -> None
@@ -662,7 +661,6 @@ pub func lowerRecordDecl(
   header: in JvmHeaderType,
   headers: in JvmHeaders,
   pkgName: in String,
-  funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
@@ -712,8 +710,7 @@ pub func lowerRecordDecl(
 
   // Lower any RMFunc members as true non-static instance methods (slot 0 =
   // `this`, flags 0x0001).  A record method call `rec.m(args)` lowers to
-  // `invokevirtual <recordClass>.m` at the call site (J3 `<class>#<method>`
-  // registry), so emitting them static (as a top-level `func`) makes the JVM
+  // `invokevirtual <recordClass>.m` at the call site, so emitting them static (as a top-level `func`) makes the JVM
   // reject the call ("Expecting non-static method") (#2865).  `lowerRecordMethod`
   // sets `selfClass` so bare field references resolve through `this`, and erases
   // the record's generic type params to `Object` in the descriptor (docs/44 J4).
@@ -784,8 +781,7 @@ func stripLeadingSelfParam(params: in List[Param]): List[Param] {
 
 // Build a record instance method (`RMFunc`) as a true non-static instance method
 // (slot 0 = `this`, flags 0x0001).  A record method call `rec.m(args)` lowers to
-// `invokevirtual <recordClass>.m` at the call site (`lowerMethodCall`, J3
-// `<class>#<method>` registry), so the method must be an instance method or the
+// `invokevirtual <recordClass>.m` at the call site, so the method must be an instance method or the
 // JVM rejects the call ("Expecting non-static method") (#2865).  `selfClass` is
 // set (via `makeFuncCtxInstance`) so bare field references inside the body
 // resolve through `this` (`getfield`/`putfield`), mirroring protected-type
@@ -880,19 +876,15 @@ func isReferenceJvm(t: in JvmType): Bool {
 // forwards to the real method.  None when the descriptors already agree, or
 // differ in a way a cast cannot reconcile.
 func implBridgeJvm(
-  targetClass: in String, ifaceClass: in String, target: in LFunc, funcSigs: in Map[String, JvmFuncSig]
+  targetClass: in String, ifaceClass: in String, target: in LFunc, headers: in JvmHeaders
 ): Option[LFunc] {
-  val slot = match mapGet(funcSigs, ifaceClass + "#" + target.name + "/" + toString(target.params.count)) {
-    case Some(s) -> Some(value = s)
-    case None -> mapGet(funcSigs, ifaceClass + "#" + target.name)
-  }
-  match slot {
+  match jvmClassMethod(headers, ifaceClass, target.name, target.params.count) {
     case None -> None
-    case Some(sig) -> {
-      if not sig.isIface {
+    case Some(slot) -> {
+      if not slot.isIface {
         return None
       }
-      implBridgeFromSlotJvm(targetClass, target, sig.params, sig.ret)
+      implBridgeFromSlotJvm(targetClass, target, slot.types.params, slot.types.ret)
     }
   }
 }
@@ -1083,7 +1075,6 @@ func buildProtected(
   decl: in ProtectedTypeDecl,
   headers: in JvmHeaders,
   pkgName: in String,
-  funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
@@ -1203,7 +1194,6 @@ func wireMemberTypes(decl: in WireDecl, pkgName: in String, headers: in JvmHeade
 func buildWire(
   decl: in WireDecl,
   pkgName: in String,
-  funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
@@ -2352,378 +2342,6 @@ func distinctSigTy(sigs: in Option[JvmHeaders], cls: in String): JvmType {
   }
 }
 
-// A restored package's head-only `impl I for R {}` (its contract carries no
-// members): register each of I's methods on R, as
-// `Msil.Codegen.registerRestoredImpl` does (#1602).  Without them a call on a
-// value of the concrete record type had no signature and was emitted with an
-// `Object` return the producer never declared (`NoSuchMethodError`, #8667).
-// I declared in `file` registers from its declaration; I declared elsewhere
-// has its methods in `into` already, under its own class, and they are
-// copied, so this runs after every file of the bundle is collected.
-pub func registerHeadOnlyImplsJvm(
-  file0: in SourceFile,
-  into: in Map[String, JvmFuncSig],
-  sigs: in Option[JvmHeaders] = None,
-): Unit {
-  val file = pipeCBindingsToFuncs(file0)
-  val owner = segmentsToJvmPath(file.packageDecl.path.segments)
-  for it in file.items {
-    match it.kind {
-      // A host interface has no `<class>#` keys to copy.
-      case IImpl(decl) -> {
-        // An impl with members of an interface declared in another package gets the interface's
-        // default methods the same way (`Lyric.ImplDefaults` sees one file, #9428); the copy
-        // keeps a method the type already has.
-        if decl.members.count == 0 or not isSome(implIfaceDeclJvm(file, decl.iface)) {
-          val tgtClass = typeExprToJvmClass(decl.target, owner)
-          match implIfaceDeclJvm(file, decl.iface) {
-            case Some(idecl) -> {
-              val names: List[String] = newList()
-              val argcs: List[Int] = newList()
-              var mi = 0
-              for im in idecl.members {
-                match im {
-                  case IMSig(sig) -> {
-                    names.add(sig.name)
-                    argcs.add(stripLeadingSelfParam(sig.params).count)
-                    val types = memberSigTypes(
-                      sigs,
-                      owner,
-                      owner + "/" + idecl.name,
-                      sig.name,
-                      None,
-                      sig.params,
-                      sameShapeBefore(names, argcs, mi)
-                    )
-                    registerInstanceSig(into, tgtClass, sig.name, types, false)
-                    mi = mi + 1
-                  }
-                  case IMFunc(fn) -> {
-                    names.add(fn.name)
-                    argcs.add(stripLeadingSelfParam(fn.params).count)
-                    val types = memberSigTypes(
-                      sigs,
-                      owner,
-                      owner + "/" + idecl.name,
-                      fn.name,
-                      Some(value = fn),
-                      fn.params,
-                      sameShapeBefore(names, argcs, mi)
-                    )
-                    registerInstanceSig(into, tgtClass, fn.name, types, false)
-                    mi = mi + 1
-                  }
-                  case IMAssoc(_) -> ()
-                }
-              }
-            }
-            // Without typed IR the package is not compiled, so nothing calls these methods.
-            case None -> match sigs {
-              case Some(headers) -> match jvmImplIface(headers, owner, decl) {
-                case Some(iface) -> copyIfaceSigsToClassJvm(into, iface.cls, tgtClass)
-                case None -> ()
-              }
-              case None -> ()
-            }
-          }
-          if implTargetIsFileUnionJvm(file, decl) {
-            markUnionTargetSigsIfaceJvm(into, tgtClass)
-          }
-        }
-      }
-      case _ -> ()
-    }
-  }
-}
-
-// Whether the target of `decl` is a union `file` declares: such a type is a sealed interface on the JVM, so a call
-// on it is an `invokeinterface` (#9470).
-func implTargetIsFileUnionJvm(file: in SourceFile, decl: in ImplDecl): Bool {
-  val name = match decl.target.kind {
-    case TRef(p) -> if p.segments.count == 1 { p.segments[0] } else { "" }
-    case TGenericApp(h, _) -> if h.segments.count == 1 { h.segments[0] } else { "" }
-    case _ -> ""
-  }
-  if name == "" {
-    return false
-  }
-  for it in file.items {
-    match it.kind {
-      case IUnion(u) -> if u.name == name { return true }
-      case _ -> ()
-    }
-  }
-  false
-}
-
-// Every method registered under the union's class is an interface method (the union is a sealed interface).
-func markUnionTargetSigsIfaceJvm(into: in Map[String, JvmFuncSig], tgtClass: in String): Unit {
-  val prefix = tgtClass + "#"
-  val keys: List[String] = newList()
-  for k in mapKeys(into) {
-    if k.startsWith(prefix) {
-      keys.add(k)
-    }
-  }
-  for k in keys {
-    match mapGet(into, k) {
-      case Some(sig) -> {
-        into.remove(k)
-        into.add(k, sig.copy(isIface = true))
-      }
-      case None -> ()
-    }
-  }
-}
-
-// Each method registered under `ifClass` (`<ifClass>#<m>` and its arity
-// key), registered under `tgtClass` as an instance method of that class,
-// unless `tgtClass` already has one by that key.
-func copyIfaceSigsToClassJvm(into: in Map[String, JvmFuncSig], ifClass: in String, tgtClass: in String): Unit {
-  val prefix = ifClass + "#"
-  val keys: List[String] = newList()
-  for k in mapKeys(into) {
-    if k.startsWith(prefix) {
-      keys.add(k)
-    }
-  }
-  for k in keys {
-    val key = tgtClass + "#" + k.substring(prefix.length, k.length - prefix.length)
-    if not into.containsKey(key) {
-      match mapGet(into, k) {
-        case Some(sig) -> into.add(key, sig.copy(owner = tgtClass, isIface = false))
-        case None -> ()
-      }
-    }
-  }
-}
-
-// The interface an `impl` names, when `file` itself declares it.
-func implIfaceDeclJvm(file: in SourceFile, iface: in ConstraintRef): Option[InterfaceDecl] {
-  val segs = iface.head.segments
-  if segs.count == 0 {
-    return None
-  }
-  val name = segs[segs.count - 1]
-  for it in file.items {
-    match it.kind {
-      case IInterface(idecl) -> if idecl.name == name { return Some(value = idecl) }
-      case _ -> ()
-    }
-  }
-  None
-}
-
-// Registers the signature of every method `file` declares into `into`, keyed `<class>#<method>` (the first declaration
-// of a key wins).  Free functions and wire factories are linked by symbol from the typed IR (`jvmFnCall`).
-pub func collectFileSigs(
-  file: in SourceFile,
-  into: in Map[String, JvmFuncSig],
-  // The typed IR's declarations; without them a signature is a placeholder of the right arity (see
-  // `memberSigTypes`).
-  sigs: in Option[JvmHeaders] = None,
-): Unit {
-  val owner = segmentsToJvmPath(file.packageDecl.path.segments)
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
-      case IProtected(decl) -> {
-        // J3 M-3: register each protected entry / helper method under the
-        // instance-method key `<class>#<method>` so `c.increment()` resolves to
-        // the real descriptor (e.g. `()V`) instead of the `()Object` guess.
-        val protClass = owner + "/" + decl.name
-        var mi = 0
-        while mi < decl.members.count {
-          match decl.members[mi] {
-            case PMEntry(ed) -> registerInstanceSig(
-              into,
-              protClass,
-              ed.name,
-              memberSigTypes(sigs, owner, protClass, ed.name, None, ed.params, 0),
-              false
-            )
-            case PMFunc(fn) -> registerInstanceSig(
-              into,
-              protClass,
-              fn.name,
-              memberSigTypes(sigs, owner, protClass, fn.name, Some(value = fn), fn.params, 0),
-              false
-            )
-            case _ -> ()
-          }
-          mi = mi + 1
-        }
-      }
-      case IRecord(decl) -> {
-        // Register record instance methods (`RMFunc`) under `<class>#<method>`
-        // too, so a method call on a record receiver resolves precisely (same
-        // `()Object`-guess gap as protected entries).
-        val recClass = owner + "/" + decl.name
-        var mi = 0
-        while mi < decl.members.count {
-          match decl.members[mi] {
-            case RMFunc(fn) -> registerInstanceSig(
-              into,
-              recClass,
-              fn.name,
-              memberSigTypes(sigs, owner, recClass, fn.name, Some(value = fn), fn.params, 0),
-              false
-            )
-            case RMField(f) -> {
-            }
-            case _ -> ()
-          }
-          mi = mi + 1
-        }
-      }
-      // #6526: `IExposedRec` carries the identical `RecordDecl` shape as
-      // `IRecord` — same registration.  Missing this arm left every
-      // `exposed record`'s instance methods/fields unregistered, so a
-      // method call or compound-assignment on one resolved to the
-      // `()Object` guess instead of the real descriptor.
-      case IExposedRec(decl) -> {
-        val recClass = owner + "/" + decl.name
-        var mi = 0
-        while mi < decl.members.count {
-          match decl.members[mi] {
-            case RMFunc(fn) -> registerInstanceSig(
-              into,
-              recClass,
-              fn.name,
-              memberSigTypes(sigs, owner, recClass, fn.name, Some(value = fn), fn.params, 0),
-              false
-            )
-            case RMField(f) -> {
-            }
-            case _ -> ()
-          }
-          mi = mi + 1
-        }
-      }
-      // Register the synthesised `toX` conversion method (#5956) under
-      // `<wrapperClass>#toX` so `v.toInt()` on a distinct/range-subtype
-      // receiver resolves through the ordinary `<class>#<method>` instance
-      // dispatch (`lowerMethodCall`'s `ctx.funcSigs` lookup) instead of
-      // falling through to the "no known method" fallback. `Jvm.Lowering`'s
-      // `jvmDistinctConvName` picks the SAME name the emitted method carries
-      // — no conversion method (and no registration) for a non-convertible
-      // underlying type (`""`).
-      case IDistinctType(decl) -> {
-        val distClass = owner + "/" + decl.name
-        val inner = distinctSigTy(sigs, distClass)
-        val accessor = JvmSigTypes(params = newList(), ret = inner)
-        // The `$value` accessor, so a distinct value renders as its
-        // underlying value when stringified (D-progress-968).
-        registerInstanceSig(into, distClass, "$value", accessor, false)
-        val convName = jvmDistinctConvName(inner)
-        if convName.length > 0 {
-          registerInstanceSig(into, distClass, convName, accessor, false)
-        }
-      }
-      case IImpl(decl) -> {
-        // Register each impl method under `<targetClass>#<methodName>` so that
-        // call sites (`lowerMethodCall` J3 M-3 path) emit a precisely-typed
-        // `invokevirtual` rather than the `()Object` guess (#1722).
-        val tgtClass = implTargetClassJvm(file, decl, owner)
-        // #5931: a member of an extern interface takes and returns the host's own array types.
-        val isExternIfaceReg = match sigs {
-          case Some(headers) -> match jvmImplIface(headers, owner, decl) {
-            case Some(iface) -> iface.isHost
-            case None -> false
-          }
-          case None -> false
-        }
-        var mi = 0
-        while mi < decl.members.count {
-          match decl.members[mi] {
-            case IMplFunc(fn) -> {
-              val types = memberSigTypes(sigs, owner, tgtClass, fn.name, Some(value = fn), fn.params, 0)
-              registerInstanceSig(
-                into,
-                tgtClass,
-                fn.name,
-                if isExternIfaceReg { externImplSigTypes(sigs, owner, fn, types) } else { types },
-                false
-              )
-            }
-            case IMplAssoc(_) -> ()
-          }
-          mi = mi + 1
-        }
-        if implTargetIsFileUnionJvm(file, decl) {
-          markUnionTargetSigsIfaceJvm(into, tgtClass)
-        }
-      }
-      case IInterface(decl) -> {
-        // Register each interface member under `<ifaceClass>#<method>` with
-        // `isIface = true` so a call on an interface-typed receiver emits
-        // `invokeinterface` — the `()Object`-guess `invokevirtual` against an
-        // interface owner fails class-load verification (#3687).  Params and
-        // return mirror the abstract-method emission (`IInterface` arm of
-        // `codegenPackageWithSigs`) exactly so the descriptors stay in lockstep.
-        val ifClass = owner + "/" + decl.name
-        val names: List[String] = newList()
-        val argcs: List[Int] = newList()
-        var mi = 0
-        var nMembers = 0
-        while mi < decl.members.count {
-          match decl.members[mi] {
-            case IMSig(sig) -> {
-              names.add(sig.name)
-              argcs.add(stripLeadingSelfParam(sig.params).count)
-              val types = memberSigTypes(sigs, owner, ifClass, sig.name, None, sig.params, sameShapeBefore(names, argcs, nMembers))
-              registerInstanceSig(into, ifClass, sig.name, types, true)
-              nMembers = nMembers + 1
-            }
-            case IMFunc(fn) -> {
-              names.add(fn.name)
-              argcs.add(stripLeadingSelfParam(fn.params).count)
-              val types = memberSigTypes(
-                sigs,
-                owner,
-                ifClass,
-                fn.name,
-                Some(value = fn),
-                fn.params,
-                sameShapeBefore(names, argcs, nMembers)
-              )
-              registerInstanceSig(into, ifClass, fn.name, types, true)
-              nMembers = nMembers + 1
-            }
-            case IMAssoc(_) -> ()
-          }
-          mi = mi + 1
-        }
-      }
-      case IOpaque(decl) -> {
-        // Erased-Object receiver fallback (#3044): register each opaque field
-        // under the `field:<name>` key (owner class + declared type) so a
-        // member read on a statically-Object receiver — e.g. the match
-        // binding on `tryInto()`'s `Ok` payload — can checkcast to the owner
-        // and read through its `$<name>()` accessor.  First-wins on
-        // cross-type field-name collisions, mirroring the MSIL
-        // `fieldTokensByName` package-level reverse lookup.
-        if decl.hasBody {
-          val opqCls = owner + "/" + decl.name
-          val opqTps = genericParamNames(decl.generics)
-          var mi = 0
-          while mi < decl.members.count {
-            match decl.members[mi] {
-              case OMField(f) -> {
-              }
-              case OMInvariant(_) -> ()
-            }
-            mi = mi + 1
-          }
-        }
-      }
-      case _ -> {
-      }
-    }
-    i = i + 1
-  }
-}
-
 /// The signature a registration records for a method: the typed IR's (`sigs`), or, before it is built, a placeholder
 /// of the method's arity (only the key and owner of an entry are read then).
 func memberSigTypes(
@@ -2765,36 +2383,6 @@ func sameShapeBefore(names: in List[String], argcs: in List[Int], upto: in Int):
     i = i + 1
   }
   n
-}
-
-/// Registers an instance method of `className` (`invokevirtual`, or `invokeinterface` when `isIface`) under its own
-/// plain name.
-func registerInstanceSig(
-  into: in Map[String, JvmFuncSig],
-  className: in String,
-  methodName: in String,
-  types: in JvmSigTypes,
-  isIface: in Bool,
-): Unit {
-  addMethodSigJvm(
-    into,
-    className + "#" + methodName,
-    JvmFuncSig(owner = className, params = types.params, ret = types.ret, isIface = isIface, jvmMethodName = methodName)
-  )
-}
-
-// Register an instance or interface method's signature under `key`
-// (`<class>#<method>`, which the first-registered overload keeps) and under
-// `key/<parameter count>`, the key a call looks up once it knows which
-// overload the type checker resolved (#7828).
-func addMethodSigJvm(into: in Map[String, JvmFuncSig], key: in String, sig: in JvmFuncSig): Unit {
-  if not into.containsKey(key) {
-    into.add(key, sig)
-  }
-  val arityKey = key + "/" + toString(sig.params.count)
-  if not into.containsKey(arityKey) {
-    into.add(arityKey, sig)
-  }
 }
 
 // `outer` with the type parameters `own` declares appended: the names an
@@ -5001,7 +4589,6 @@ func makeToCharDoubleHelperFunc(pkgName: in String): LFunc {
 // sequence inline.
 func makeFloatingStringHelperFunc(
   pkgName: in String,
-  funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
@@ -5045,7 +4632,6 @@ func makeFloatingStringHelperFunc(
 func addFloatingStringHelpers(
   fns: in List[LFunc],
   pkgName: in String,
-  funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
@@ -5059,7 +4645,6 @@ func addFloatingStringHelpers(
     fns.add(
       makeFloatingStringHelperFunc(
         pkgName,
-        funcSigs,
         caseFields,
         autoFfi,
         moduleVals,
@@ -5076,7 +4661,6 @@ func addFloatingStringHelpers(
     fns.add(
       makeFloatingStringHelperFunc(
         pkgName,
-        funcSigs,
         caseFields,
         autoFfi,
         moduleVals,
@@ -5541,10 +5125,9 @@ func fileNeedsLambdaIface(file: in SourceFile): Bool {
   false
 }
 
-// The classes of one package, its calls linked against `funcSigs`.
+// The classes of one package.
 pub func codegenPackageWithSigs(
   file: in SourceFile,
-  funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
   autoFfi: in AutoFfiCtx,
   // The declarations of every type of the build (see `jvm/codegen/07_headers.l`).
@@ -5581,7 +5164,6 @@ pub func codegenPackageWithSigs(
     tir,
     pkgName,
     headers,
-    funcSigs,
     caseFields,
     opaqueTypes,
     moduleVals,
@@ -5700,7 +5282,7 @@ pub func codegenPackageWithSigs(
                   drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
                   implFuncs.add(tirImpl)
                   if not isExternIfaceHere {
-                    match implBridgeJvm(targetClass, ifaceClass, tirImpl, funcSigs) {
+                    match implBridgeJvm(targetClass, ifaceClass, tirImpl, headers) {
                       case Some(bridge) -> implFuncs.add(bridge)
                       case None -> ()
                     }
@@ -5861,7 +5443,6 @@ pub func codegenPackageWithSigs(
           recHeader,
           headers,
           pkgName,
-          funcSigs,
           caseFields,
           autoFfi,
           moduleVals,
@@ -5923,7 +5504,6 @@ pub func codegenPackageWithSigs(
           recHeader,
           headers,
           pkgName,
-          funcSigs,
           caseFields,
           autoFfi,
           moduleVals,
@@ -6090,7 +5670,6 @@ pub func codegenPackageWithSigs(
             decl,
             headers,
             pkgName,
-            funcSigs,
             caseFields,
             autoFfi,
             moduleVals,
@@ -6120,7 +5699,7 @@ pub func codegenPackageWithSigs(
             case IMSig(sig) -> {
               names.add(sig.name)
               argcs.add(stripLeadingSelfParam(sig.params).count)
-              // The signature the registry records, so the abstract method and its call sites agree (#5534, #5607).
+              // The declared signature, so the abstract method and its call sites agree (#5534, #5607).
               val types = memberSigTypes(
                 Some(value = headers),
                 pkgName,
@@ -6188,7 +5767,6 @@ pub func codegenPackageWithSigs(
             w = buildWire(
               decl,
               pkgName,
-              funcSigs,
               caseFields,
               autoFfi,
               moduleVals,
@@ -6565,7 +6143,6 @@ pub func codegenPackageWithSigs(
   addFloatingStringHelpers(
     fns,
     pkgName,
-    funcSigs,
     caseFields,
     autoFfi,
     moduleVals,
