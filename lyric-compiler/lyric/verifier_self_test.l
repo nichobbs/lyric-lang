@@ -2589,6 +2589,32 @@ test "match patterns on Result and Option are cases with their payloads (#8168)"
   )
   assertTrue(not summaryHasDiagCode(exhaustive, "V0029"), "exhaustive: no V0029")
   assertTrue(not summaryHasDiagCode(exhaustive, "V0027"), "exhaustive: no V0027")
+  // #10736: arms that split a case between nested payload patterns cover it together, and the split value is the
+  // one the arm that matches it gives.
+  val unions = "union W {\n  case Has(v: Int)\n  case Nothing\n}\nunion H {\n  case Holds(w: W)\n  case Empty\n}\n"
+  assertDischarged(
+    unions +
+      "func f(h: in H): Int\n  ensures: result >= 1 and result <= 3\n{\n  match h {\n    case Holds(Has(_)) -> 1\n" +
+      "    case Holds(Nothing) -> 2\n    case Empty -> 3\n  }\n}\n",
+    "nested-case-split"
+  )
+  assertRefuted(
+    unions + "func f(h: in H): Int\n  ensures: result == 1\n{\n  match h {\n    case Holds(Has(_)) -> 1\n" +
+      "    case Holds(Nothing) -> 2\n    case Empty -> 1\n  }\n}\n",
+    "nested-case-split-refuted"
+  )
+  val split = provePkg(
+    unions +
+      "func f(h: in H): Int {\n  match h {\n    case Holds(Has(v)) -> v\n    case Holds(Nothing) -> 0\n    case Empty -> 0\n  }\n}\n" +
+      "func g(o: in Option[Option[Int]]): Int {\n  match o {\n    case Some(Some(v)) -> v\n    case Some(None) -> 0\n    case None -> 0\n  }\n}\n"
+  )
+  assertTrue(not summaryHasDiagCode(split, "V0029"), "a split case: no V0029")
+  assertTrue(not summaryHasDiagCode(split, "V0027"), "a split case: no V0027")
+  val open_ = provePkg(
+    unions +
+      "func f(h: in H): Int {\n  match h {\n    case Holds(Has(v)) -> v\n    case Empty -> 0\n  }\n}\n"
+  )
+  assertTrue(summaryHasDiagCode(open_, "V0029"), "a case left uncovered at depth: V0029")
   // A guarded arm does not cover its case.
   assertRefuted(
     "func f(o: in Option[Int]): Int\n  ensures: result == 1\n{\n  match o {\n    case Some(v) if v > 0 -> 1\n    case Some(_) -> 2\n    case None -> 1\n  }\n}\n",

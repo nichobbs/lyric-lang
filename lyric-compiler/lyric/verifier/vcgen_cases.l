@@ -546,25 +546,209 @@ func casePayloadValue(ctor: in DatatypeCtor, index: in Int, subject: in Term): T
   TApp(name = ctor.fields[index].name, args = termList1(subject), retSort = ctor.fields[index].sort)
 }
 
-// Whether the arms up to `idx` without a guard match every value of the datatype `scrutSort`.
+// Whether the arms up to `idx` without a guard match every value of sort `scrutSort`, at every depth of nesting: a
+// case split between arms by its payload patterns (`H(Has(v))`, `H(Nothing)`) is covered by them together (#10736).
 func caseArmsComplete(env: in VEnv, scrutSort: in Sort, arms: in List[MatchArm], idx: in Int): Bool {
-  val typeName = match scrutSort { case SDatatype(n, _) -> n; case _ -> return false }
-  val total = caseCount(env, typeName)
-  if total == 0 {
-    return false
-  }
-  val covered: List[String] = newList()
+  val sorts: List[Sort] = newList()
+  sorts.add(scrutSort)
+  val rows: List[List[Pattern]] = newList()
   var i = 0
   while i <= idx {
     if isNone(arms[i].guard) {
-      match completeCaseArm(env, scrutSort, arms[i].pattern) {
-        case Some(name) -> if not covered.contains(name) { covered.add(name) }
-        case None -> ()
-      }
+      val row: List[Pattern] = newList()
+      row.add(arms[i].pattern)
+      rows.add(row)
     }
     i = i + 1
   }
-  covered.count == total
+  patternsCover(env, sorts, rows)
+}
+
+// How a pattern of a column narrows the values it matches: every value, one case with payload patterns, or (a literal,
+// a pattern the verifier does not model) a part the check cannot count towards coverage.
+union CaseHead {
+  case HeadAny
+  case HeadCase(name: String, args: List[Pattern])
+  case HeadPartial
+}
+
+// Whether the rows of patterns, one pattern per sort, together match every tuple of values of `sorts`.  A column
+// splits into its cases only when a row names one, so a recursive type is not expanded beyond the patterns written.
+func patternsCover(env: in VEnv, sorts: in List[Sort], rows: in List[List[Pattern]]): Bool {
+  if sorts.count == 0 {
+    return rows.count > 0
+  }
+  val sort = sorts[0]
+  val heads: List[CaseHead] = newList()
+  var splits = false
+  for row in rows {
+    val head = caseHeadOf(env, sort, row[0])
+    match head {
+      case HeadCase(_, _) -> {
+        splits = true
+      }
+      case _ -> ()
+    }
+    heads.add(head)
+  }
+  val ctors = if splits { casesOfSort(env, sort) } else { None }
+  match ctors {
+    case None -> {
+      val rest: List[List[Pattern]] = newList()
+      var i = 0
+      while i < rows.count {
+        match heads[i] {
+          case HeadAny -> rest.add(patternsAfterFirst(rows[i]))
+          case _ -> ()
+        }
+        i = i + 1
+      }
+      patternsCover(env, sortsAfterFirst(sorts), rest)
+    }
+    case Some(cs) -> {
+      for ctor in cs {
+        val fieldSorts: List[Sort] = newList()
+        for f in ctor.fields {
+          fieldSorts.add(f.sort)
+        }
+        for s in sortsAfterFirst(sorts) {
+          fieldSorts.add(s)
+        }
+        val specialised: List[List[Pattern]] = newList()
+        var i = 0
+        while i < rows.count {
+          val row = rows[i]
+          match heads[i] {
+            case HeadAny -> {
+              val wild: List[Pattern] = newList()
+              for f in ctor.fields {
+                wild.add(Pattern(kind = PWildcard, span = row[0].span))
+              }
+              for p in patternsAfterFirst(row) {
+                wild.add(p)
+              }
+              specialised.add(wild)
+            }
+            case HeadCase(name, args) -> if name == ctor.name and args.count == ctor.fields.count {
+              val expanded: List[Pattern] = newList()
+              for p in args {
+                expanded.add(p)
+              }
+              for p in patternsAfterFirst(row) {
+                expanded.add(p)
+              }
+              specialised.add(expanded)
+            }
+            case HeadPartial -> ()
+          }
+          i = i + 1
+        }
+        if not patternsCover(env, fieldSorts, specialised) {
+          return false
+        }
+      }
+      true
+    }
+  }
+}
+
+// The cases of a value of sort `sort`, each with the payload sorts it has there: a user union or enum, or the standard
+// `Option` and `Result`.  None for a sort with no cases to enumerate.
+func casesOfSort(env: in VEnv, sort: in Sort): Option[List[DatatypeCtor]] {
+  val cases: List[DatatypeCtor] = newList()
+  if isOptionSort(sort) or isResultSort(sort) {
+    val subject = freshVar(env, "subject", sort)
+    val some: List[DatatypeField] = newList()
+    if isOptionSort(sort) {
+      some.add(DatatypeField(name = "value", sort = sortOf(mkOptionValue(subject))))
+      cases.add(DatatypeCtor(name = "Some", fields = some))
+      cases.add(DatatypeCtor(name = "None", fields = newList()))
+    } else {
+      some.add(DatatypeField(name = "value", sort = sortOf(mkResultValue(subject))))
+      val err: List[DatatypeField] = newList()
+      err.add(DatatypeField(name = "error", sort = sortOf(mkResultError(subject))))
+      cases.add(DatatypeCtor(name = "Ok", fields = some))
+      cases.add(DatatypeCtor(name = "Err", fields = err))
+    }
+    return Some(value = cases)
+  }
+  val typeName = match sort {
+    case SDatatype(n, _) -> if env.typeParams.contains(n) { return None } else { n }
+    case _ -> return None
+  }
+  if caseCount(env, typeName) == 0 {
+    return None
+  }
+  for sym in env.symbols {
+    match sym {
+      case DeclDatatype(name, ctors, _) -> if name == typeName {
+        for c in ctors {
+          match instantiateCtor(env, sort, c) {
+            case Some(i) -> cases.add(i)
+            case None -> return None
+          }
+        }
+        return Some(value = cases)
+      }
+      case _ -> ()
+    }
+  }
+  None
+}
+
+func caseHeadOf(env: in VEnv, sort: in Sort, pat: in Pattern): CaseHead {
+  match pat.kind {
+    case PWildcard -> HeadAny
+    case PParen(inner) -> caseHeadOf(env, sort, inner)
+    case PBinding(name, inner) -> {
+      if isNone(inner) {
+        val one: List[String] = newList()
+        one.add(name)
+        match patternCase(env, sort, one) {
+          case Some(ctor) -> return if ctor.fields.count == 0 { HeadCase(name = ctor.name, args = newList()) } else { HeadPartial }
+          case None -> ()
+        }
+        if name == "None" and isOptionSort(sort) {
+          return HeadCase(name = "None", args = newList())
+        }
+      }
+      if not bareNameBinds(env, sort, name) {
+        return HeadPartial
+      }
+      match inner {
+        case Some(p) -> caseHeadOf(env, sort, p)
+        case None -> HeadAny
+      }
+    }
+    case PConstructor(head, args) -> match patternCase(env, sort, head.segments) {
+      case Some(ctor) -> HeadCase(name = ctor.name, args = args)
+      case None -> match monadPatternParts(sort, head, args, freshVar(env, "subject", sort)) {
+        case Some(parts) -> HeadCase(name = parts.caseName, args = args)
+        case None -> HeadPartial
+      }
+    }
+    case _ -> HeadPartial
+  }
+}
+
+func patternsAfterFirst(row: in List[Pattern]): List[Pattern] {
+  val rest: List[Pattern] = newList()
+  var i = 1
+  while i < row.count {
+    rest.add(row[i])
+    i = i + 1
+  }
+  rest
+}
+
+func sortsAfterFirst(sorts: in List[Sort]): List[Sort] {
+  val rest: List[Sort] = newList()
+  var i = 1
+  while i < sorts.count {
+    rest.add(sorts[i])
+    i = i + 1
+  }
+  rest
 }
 
 func caseCount(env: in VEnv, typeName: in String): Int {
@@ -577,50 +761,6 @@ func caseCount(env: in VEnv, typeName: in String): Int {
     }
   }
   0
-}
-
-// The case every value of which `pat` matches, if `pat` is one case with irrefutable payload patterns.
-func completeCaseArm(env: in VEnv, scrutSort: in Sort, pat: in Pattern): Option[String] {
-  match pat.kind {
-    case PParen(inner) -> completeCaseArm(env, scrutSort, inner)
-    case PBinding(name, inner) -> if isNone(inner) {
-      val one: List[String] = newList()
-      one.add(name)
-      match patternCase(env, scrutSort, one) {
-        case Some(ctor) -> if ctor.fields.count == 0 { Some(value = ctor.name) } else { None }
-        case None -> None
-      }
-    } else {
-      None
-    }
-    case PConstructor(head, args) -> match patternCase(env, scrutSort, head.segments) {
-      case Some(ctor) -> {
-        if args.count != ctor.fields.count {
-          return None
-        }
-        var i = 0
-        while i < args.count {
-          if not irrefutablePattern(env, ctor.fields[i].sort, args[i]) {
-            return None
-          }
-          i = i + 1
-        }
-        Some(value = ctor.name)
-      }
-      case None -> None
-    }
-    case _ -> None
-  }
-}
-
-func irrefutablePattern(env: in VEnv, sort: in Sort, pat: in Pattern): Bool {
-  match pat.kind {
-    case PWildcard -> true
-    case PParen(inner) -> irrefutablePattern(env, sort, inner)
-    case PBinding(name, inner) -> bareNameBinds(env, sort, name) and
-      (match inner { case Some(p) -> irrefutablePattern(env, sort, p); case None -> true })
-    case _ -> false
-  }
 }
 
 // ─── Case references in another package's contracts ──────────────────────────
