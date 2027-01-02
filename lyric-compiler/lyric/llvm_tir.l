@@ -8013,7 +8013,8 @@ func isEqualityOp(op: in IntrinsicOp): Bool {
 func listEqOperand(c: in LCtx, t: in Ty): Bool {
   match listElemTy(t) {
     case Some(el) -> match tyToN(c.env, el) {
-      case Some(n) -> (isScalarN(n) or isStringN(n) or isIfaceN(n)) and tyLowers(c.env, t)
+      // Records, unions, tuples and collections compare by the code generator's `emitValueEqN`, as `contains` does.
+      case Some(n) -> (isScalarN(n) or isRefN(n) or isAggN(n)) and tyLowers(c.env, t)
       case None -> false
     }
     case None -> false

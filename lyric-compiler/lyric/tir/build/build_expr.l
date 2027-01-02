@@ -1279,8 +1279,21 @@ func boolLitOf(env: in BuildEnv, e: in Expr, v: in Bool): TExpr {
   TExpr(id = freshNodeId(env), ty = tyBool(), span = e.span, kind = XLit(lit = TLBool(value = v)))
 }
 
+/// `a == b` on two values of one type.  A `T?` is compared as the `Option[T]` it converts to (D1711): two nulls are
+/// equal, and a value is equal to a value as `T` compares (#10732).
 func eqIntrinsic(env: in BuildEnv, e: in Expr, a: in TExpr, b: in TExpr): TExpr {
   val two: List[TExpr] = newList()
+  match (a.ty, stdCoreUnionSym(env, "Option")) {
+    case (TNullable(x), Some(opt)) -> {
+      val args: List[Ty] = newList()
+      args.add(x)
+      val optionTy = TNamed(sym = opt, args = args)
+      two.add(convertNode(env, a, optionTy, CvNullableToOption))
+      two.add(convertNode(env, b, optionTy, CvNullableToOption))
+      return TExpr(id = freshNodeId(env), ty = tyBool(), span = e.span, kind = intrinsicCall(IoEq, two))
+    }
+    case _ -> ()
+  }
   two.add(a)
   two.add(b)
   TExpr(id = freshNodeId(env), ty = tyBool(), span = e.span, kind = intrinsicCall(IoEq, two))

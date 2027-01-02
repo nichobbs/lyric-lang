@@ -699,3 +699,22 @@ test "== on maps and hashing of list and map fields (ASan)" {
   val r = compileAndRunAsan(src)
   assertEqualInt(r.exitCode, 255, "map equality and content hashing agree with structural equality")
 }
+
+// #10732: `==` on a `List` of records, unions, tuples or lists compares the elements structurally.
+test "== on lists of records, unions, tuples and lists compares elements (ASan)" {
+  val src = "package T\n" + "import Std.Collections\n" + "record P {\n  s: String\n  n: Int\n}\n" +
+    "union U {\n  case A(s: String)\n  case B\n}\n" +
+    "func ps(s: in String): List[P] {\n  val xs: List[P] = newList()\n  xs.add(P(s = s, n = 1))\n  xs\n}\n" +
+    "func us(s: in String): List[U] {\n  val xs: List[U] = newList()\n  xs.add(U.A(s = s))\n  xs.add(U.B)\n  xs\n}\n" +
+    "func ts(s: in String): List[(String, Int)] {\n  val xs: List[(String, Int)] = newList()\n  xs.add((s, 2))\n  xs\n}\n" +
+    "func ls(s: in String): List[List[String]] {\n  val xs: List[String] = newList()\n  xs.add(s)\n" +
+    "  val out_: List[List[String]] = newList()\n  out_.add(xs)\n  out_\n}\n" +
+    "func main(): Int {\n  var code = 0\n" +
+    "  if ps(\"a\" + \"b\") == ps(\"ab\") and ps(\"a\") != ps(\"b\") {\n    code = code + 1\n  }\n" +
+    "  if us(\"a\" + \"b\") == us(\"ab\") and us(\"a\") != us(\"b\") {\n    code = code + 2\n  }\n" +
+    "  if ts(\"a\" + \"b\") == ts(\"ab\") and ts(\"a\") != ts(\"b\") {\n    code = code + 4\n  }\n" +
+    "  if ls(\"a\" + \"b\") == ls(\"ab\") and ls(\"a\") != ls(\"b\") {\n    code = code + 8\n  }\n" +
+    "  code\n}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 15, "list equality is structural for every element type")
+}

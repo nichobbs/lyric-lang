@@ -8,6 +8,7 @@ package Lyric.NullableOptionSelfTest
 // is run there.
 import Std.Core
 import Std.Testing
+import Std.Collections
 
 @cfg(target = "dotnet")
 extern type HostEnv = "System.Environment"
@@ -176,4 +177,70 @@ test "a present host value inside a printed value is Some" {
 
 test "a missing host value inside a printed value is None" {
   assertEqual(printed(hostEnv("LYRIC_NO_SUCH_VARIABLE_10619")), "Reading(text = None) [None]", "record and slice")
+}
+
+// #10732: `==` on a value holding a `T?` compares it as its `Option[T]`.
+record Named {
+  name: String?
+  id: Int
+}
+
+union Wrapped {
+  case Text(s: String?)
+  case Nothing
+}
+
+record Crate[T] {
+  item: T
+}
+
+func listOf(n: in Named): List[Named] {
+  val xs: List[Named] = newList()
+  xs.add(n)
+  xs
+}
+
+func named(o: in String?): Named {
+  Named(name = o, id = 1)
+}
+
+test "records, unions, tuples, lists and generics holding a missing T? compare equal" {
+  val a = hostEnv("LYRIC_NO_SUCH_VARIABLE_10732")
+  val b = hostEnv("LYRIC_NO_SUCH_VARIABLE_10732_B")
+  assert(named(a) == named(b))
+  assert(not (named(a) != named(b)))
+  assert(Wrapped.Text(s = a) == Wrapped.Text(s = b))
+  assert(Wrapped.Text(s = a) != Wrapped.Nothing)
+  assert((a, 1) == (b, 1))
+  assert((a, 1) != (b, 2))
+  assert(Crate(item = named(a)) == Crate(item = named(b)))
+  assert(listOf(named(a)) == listOf(named(b)))
+}
+
+@cfg(not(target = "native"))
+test "a present T? equals the same value and differs from a missing one" {
+  val some = hostEnv("PATH")
+  val again = hostEnv("PATH")
+  val none = hostEnv("LYRIC_NO_SUCH_VARIABLE_10732")
+  assert(named(some) == named(again))
+  assert(named(some) != named(none))
+  assert(named(none) != named(some))
+  assert(Wrapped.Text(s = some) == Wrapped.Text(s = again))
+  assert(Wrapped.Text(s = some) != Wrapped.Text(s = none))
+  assert((some, 1) == (again, 1))
+  assert((some, 1) != (none, 1))
+  assert(Crate(item = named(some)) == Crate(item = named(again)))
+  assert(listOf(named(some)) != listOf(named(none)))
+}
+
+@cfg(not(target = "native"))
+record Counted {
+  n: Int?
+}
+
+@cfg(not(target = "native"))
+test "records with a scalar T? field compare by value" {
+  val missing: Int? = default()
+  assert(Counted(n = missing) == Counted(n = missing))
+  assert(Counted(n = hostInteger("lyric.selftest.absent")) == Counted(n = missing))
 }
