@@ -734,7 +734,7 @@ test "the package plan lists the rows' items and member positions" {
     "  func m(): Int = 2\n" +
     "}\n" +
     "val v: Int = 3\n" +
-    "type Alias = Int\n"
+    "alias Alias = Int\n"
   val plan = planPackageMsil(parse(src).file, "PlanApp")
   assertEqualInt(plan.count, 4, "the function, the record, the interface and the value")
   val shape = { e: PlanEntryMsil ->
