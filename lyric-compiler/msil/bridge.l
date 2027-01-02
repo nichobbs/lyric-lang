@@ -31,7 +31,7 @@ import Lyric.Pipeline
 import Lyric.IfaceBuild as IfaceBuild
 import Msil.Linkage.{withDotnetFunctionLinkage, restoredFuncLinksOf}
 import Msil.LinkageInst.{MsilInstanceLinkIn, withDotnetInstanceLinkage}
-import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, decodeIface, typeDeclsOfIface, Iface, IfDecl, IfDetail, IfKind}
+import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, decodeIface, typeDeclsOfIface, Iface, IfDecl, IfDetail, IfKind, IfVis, ifVisCode}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.Mono as TirMono
