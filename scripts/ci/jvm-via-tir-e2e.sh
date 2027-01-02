@@ -351,7 +351,7 @@ check_fixture hostmembers "8 of 8" 'true\nfalse\nA\n2147483647\n3.14159265358979
 # An interface and an enum of another package (D993): `HttpClient` and `HttpMethod` as parameters and results.
 check_fixture kinds "3 of 3" 'get\n'
 # An `impl` method whose interface signature mentions `Self`, and a record method that names it (D1221, D1713).
-check_fixture selfimpl "4 of 4" '3\n1\n4\n11\n'
+check_fixture selfimpl "5 of 5" '3\n1\n4\n11\n1\n2\n'
 # Structural `toString` (docs/70 phase 3c, D1034): the synthesised rendering functions are typed functions in the TIR.
 check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n'
 # Structural `toString` of a generic function's instance (D1093): `showIt[T]` at a record and an `Int`.  The `List` instance takes a renderer too (#8652).
