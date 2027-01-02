@@ -8531,15 +8531,6 @@ func diagnosticsHaveError(ds: in List[Diagnostic]): Bool {
   false
 }
 
-func diagnosticsHaveCode(ds: in List[Diagnostic], code: in String): Bool {
-  for d in ds {
-    if d.code == code {
-      return true
-    }
-  }
-  false
-}
-
 // True when a value of type `src` is a `target` up to lossless numeric
 // widenings of its scalar parts: tuple elements and generic type arguments
 // of the same type.
@@ -23994,17 +23985,12 @@ func inferQualifiedCaseCtorExpected(
 ): Type {
   match unionCaseSymbolOf(tbl, fn) {
     case Some(caseSym) -> {
-      // Arguments that give a type parameter different types (T0110) take it from `expected` instead, as a bare
-      // case's do (#10713).
-      val first: List[Diagnostic] = newList()
-      val inferred = inferExpr(sc, tbl, sigs, first, e)
-      if diagnosticsHaveCode(first, "T0110") and expectsCaseUnion(caseSym, expected) {
+      // Arguments that can give one type parameter different types are typed against `expected` from the start,
+      // as a bare case's are (#10713): a first pass without it would record `TyError` types for the construction.
+      if expectsCaseUnion(caseSym, expected) and caseSharesTypeParam(tbl, caseSym) {
         return inferCaseCtorExpected(sc, tbl, sigs, diag, fn, cargs, caseSym, e.span, e.nodeId, expected)
       }
-      for d in first {
-        diag.add(d)
-      }
-      val actual = adoptUnionCaseExpected(tbl, true, inferred, expected)
+      val actual = adoptUnionCaseExpected(tbl, true, inferExpr(sc, tbl, sigs, diag, e), expected)
       noteCaseRangeAgainstExpected(tbl, caseSym, cargs, expected)
       if widensStructurally(expected, actual) {
         val scratch: List[Diagnostic] = newList()
@@ -24031,6 +24017,33 @@ func expectsCaseUnion(caseSym: in Symbol, expected: in Type): Bool {
     case DKUnionCase(parentId, _) -> match unrefine(expected) {
       case TyUser(eid, _, _) -> symbolIdEq(eid, parentId)
       case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+// Whether two or more fields of the case `caseSym` mention one type parameter of its union.
+func caseSharesTypeParam(tbl: in SymbolTable, caseSym: in Symbol): Bool {
+  match caseSym.kind {
+    case DKUnionCase(parentId, uc) -> match parentUnionDeclOf(tbl, parentId) {
+      case Some(decl) -> {
+        val gnames = unionDeclGenericNames(decl)
+        val scratch: List[Diagnostic] = newList()
+        val ftypes = unionCaseFieldTypes(tbl, scratch, uc, decl.name, gnames, caseSym.originPackage)
+        for g in gnames {
+          var fields = 0
+          for ft in ftypes {
+            if fieldTypeUsesVar(g, ft) {
+              fields = fields + 1
+            }
+          }
+          if fields > 1 {
+            return true
+          }
+        }
+        false
+      }
+      case None -> false
     }
     case _ -> false
   }
