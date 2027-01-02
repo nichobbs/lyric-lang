@@ -741,8 +741,8 @@ test "the package plan lists the rows' items and member positions" {
     e.owner + " " + (if e.host { "host" } else { "type" }) + " f=" + planPositions(e.fields) + " m=" +
       planPositions(e.methods)
   }
-  assertEqualString(shape(plan[0]), "PlanApp host f= m=0;", "function")
-  assertEqualString(shape(plan[1]), "PlanApp.R type f=0;2; m=1;", "record members by kind")
-  assertEqualString(shape(plan[2]), "PlanApp.I type f= m=1;", "an associated type takes no row")
-  assertEqualString(shape(plan[3]), "PlanApp host f=0; m=", "module value")
+  assertEqual(shape(plan[0]), "PlanApp host f= m=0;", "function")
+  assertEqual(shape(plan[1]), "PlanApp.R type f=0;2; m=1;", "record members by kind")
+  assertEqual(shape(plan[2]), "PlanApp.I type f= m=1;", "an associated type takes no row")
+  assertEqual(shape(plan[3]), "PlanApp host f=0; m=", "module value")
 }
