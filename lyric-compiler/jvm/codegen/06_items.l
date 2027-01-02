@@ -5168,7 +5168,8 @@ pub func codegenPackageWithSigs(
   headers: in JvmHeaders,
   // #6596: see `recordClassFromDecl`'s matching parameter doc comment.
   unsafeFieldLockNames: in Map[String, Bool],
-  // docs/70 phase 4b (D930): the package's built TIR, empty unless `--via-tir` asked for it.
+  // docs/70 phase 4b (D930): the package's built TIR, at most one unit; every function, type and block is lowered from it
+  // (D1125), so a package with anything to lower and no unit fails the build.
   tir: in List[TirLower.TirUnitInput] = newList(),
 ): LPackage {
   val pkgName = segmentsToJvmPath(file.packageDecl.path.segments)

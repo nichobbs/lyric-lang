@@ -1023,6 +1023,7 @@ func jvmBundleTirUnits(
     for pb in builds {
       if pb.pkg.name == erased[i].pkg.name {
         configs = pb.pkg.configs
+        break
       }
     }
     val unitNames: Map[Int, String] = newMap()
