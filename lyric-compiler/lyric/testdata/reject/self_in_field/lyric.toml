@@ -1,0 +1,7 @@
+[package]
+name = "reject-self-field"
+version = "0.1.0"
+[project]
+name = "RejectSelfField"
+[project.packages]
+"App" = "app"

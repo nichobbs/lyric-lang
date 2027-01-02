@@ -3201,12 +3201,27 @@ func checkMemberSigTypes(
   }
 }
 
+// T0282 (#10697): `Self` means the implementing type in an interface or `impl` signature and the type itself in a
+// method's signature; a field has no such reading, so it names its type.
+func checkNoSelfInField(diag: in List[Diagnostic], owner: in String, ty: in TypeExpr): Unit {
+  if typeExprHasNestedSelf(ty, true) {
+    diag.add(
+      errorDiagnostic(
+        "T0282",
+        "a field cannot have a type naming `Self`; write '" + owner + "' (`Self` is only for method signatures)",
+        ty.span
+      )
+    )
+  }
+}
+
 func checkRecordDeclTypes(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in RecordDecl): Unit {
   val ctx = declGenericContext(decl.generics, decl.name)
   var i = 0
   while i < decl.members.count {
     match decl.members[i] {
       case RMField(field) -> {
+        checkNoSelfInField(diag, decl.name, field.ty)
         val _ = resolveType(tbl, ctx, diag, field.ty)
       }
       case RMFunc(fn) -> {
@@ -3584,9 +3599,11 @@ func checkUnionDeclTypes(tbl: in SymbolTable, diag: in List[Diagnostic], decl: i
     while j < c.fields.count {
       match c.fields[j] {
         case UFNamed(_, ty, _) -> {
+          checkNoSelfInField(diag, decl.name, ty)
           val _ = resolveType(tbl, ctx, diag, ty)
         }
         case UFPos(ty, _) -> {
+          checkNoSelfInField(diag, decl.name, ty)
           val _ = resolveType(tbl, ctx, diag, ty)
         }
       }
@@ -4400,6 +4417,7 @@ func checkOpaqueDeclTypes(tbl: in SymbolTable, diag: in List[Diagnostic], decl: 
   while i < decl.members.count {
     match decl.members[i] {
       case OMField(field) -> {
+        checkNoSelfInField(diag, decl.name, field.ty)
         val _ = resolveType(tbl, ctx, diag, field.ty)
       }
       case OMInvariant(_) -> {
@@ -4441,12 +4459,15 @@ func checkProtectedDeclTypes(tbl: in SymbolTable, diag: in List[Diagnostic], dec
       case PMField(field) -> {
         match field {
           case PFVar(_, ty, _, _, _, _) -> {
+            checkNoSelfInField(diag, decl.name, ty)
             val _ = resolveType(tbl, ctx, diag, ty)
           }
           case PFLet(_, ty, _, _, _, _) -> {
+            checkNoSelfInField(diag, decl.name, ty)
             val _ = resolveType(tbl, ctx, diag, ty)
           }
           case PFImmutable(fd) -> {
+            checkNoSelfInField(diag, decl.name, fd.ty)
             val _ = resolveType(tbl, ctx, diag, fd.ty)
           }
         }
