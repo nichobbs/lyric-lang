@@ -1178,7 +1178,10 @@ func buildWire(
 // A `wire`, `config` or interface of the file that the typed IR does not carry (it did not build) is a build error, not a class
 // left out of the jar.
 func noteMissingDecls(
-  tir: in List[TirLower.TirUnitInput], headers: in JvmHeaders, pkgName: in String, file: in SourceFile
+  tir: in List[TirLower.TirUnitInput],
+  headers: in JvmHeaders,
+  pkgName: in String,
+  file: in SourceFile,
 ): Unit {
   for item in file.items {
     match item.kind {
@@ -1313,9 +1316,7 @@ func addInterfaceClasses(
           }
           if not m.hasBody {
             abstractMethods.add(
-              makeMethodInfo(
-                ACC_PUBLIC + ACC_ABSTRACT, m.name, buildDescriptor(types.params, types.ret), emptyAttrs
-              )
+              makeMethodInfo(ACC_PUBLIC + ACC_ABSTRACT, m.name, buildDescriptor(types.params, types.ret), emptyAttrs)
             )
           } else {
             val lowered: Option[LFunc] = if tir.count == 0 {
@@ -1331,9 +1332,7 @@ func addInterfaceClasses(
           }
         }
         items.add(
-          LPInterface(
-            iface = LInterface(className = h.cls, abstractMethods = abstractMethods, concreteFuncs = concreteFuncs)
-          )
+          LPInterface(iface = LInterface(className = h.cls, abstractMethods = abstractMethods, concreteFuncs = concreteFuncs))
         )
       }
       case _ -> ()
