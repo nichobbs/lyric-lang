@@ -13117,7 +13117,7 @@ pub record TirWireParam {
 }
 
 pub func tirWireInits(
-  unit: in TirUnitInput, env: in TirLowerEnv, name: in String, astTys: in Map[String, JvmType]
+  unit: in TirUnitInput, env: in TirLowerEnv, name: in String, sigTys: in Map[String, JvmType]
 ): Option[TirWireInits] {
   var found: Option[TWireDecl] = None
   for w in unit.pkg.wires {
@@ -13139,15 +13139,15 @@ pub func tirWireInits(
       return None
     }
   }
-  // The field types before anything is lowered: a wire the AST's registered signatures disagree with stays on the AST path, and no lambda
-  // class of its initialisers has been made by then.
+  // The field types before anything is lowered: a wire whose registered signatures disagree with them is not emitted, and no lambda class
+  // of its initialisers has been made by then.
   for m in w.members {
     match jvmTyOf(env, m.ty) {
-      case Some(jt) -> match mapGet(astTys, m.name) {
+      case Some(jt) -> match mapGet(sigTys, m.name) {
         case Some(at) -> if typeDescriptor(at) != typeDescriptor(jt) {
           unit.census.wireFallbacks.add(
             name + ": the member " + m.name + " is " + typeDescriptor(jt) + " in the typed IR and " + typeDescriptor(at) +
-              " in the AST"
+              " in its signature"
           )
           return None
         }

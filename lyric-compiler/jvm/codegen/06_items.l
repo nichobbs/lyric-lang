@@ -1137,17 +1137,11 @@ union WireTopoResult {
   case WTRCycle(path: List[String])
 }
 
-// The wire `decl` as `LWire` from its typed-IR initialisers (`tirWireInits`, which has already agreed the field types with the AST's).
+// The wire `decl` as `LWire` from its typed-IR initialisers (`tirWireInits`, which has already agreed the field types with the
+// signatures the call sites use).
 func wireFromTir(
-  decl: in WireDecl, className: in String, tw: in TirLower.TirWireInits, unit: in TirLower.TirUnitInput
+  decl: in TWireDecl, className: in String, tw: in TirLower.TirWireInits, unit: in TirLower.TirUnitInput
 ): LWire {
-  val exposes: List[String] = newList()
-  for m in decl.members {
-    match m {
-      case WMExpose(n, _) -> exposes.add(n)
-      case _ -> ()
-    }
-  }
   val providedParams: List[LWireParam] = newList()
   for p in tw.provided {
     providedParams.add(LWireParam(name = p.name, valType = p.valTy))
@@ -1159,24 +1153,17 @@ func wireFromTir(
     )
   }
   unit.census.wiresLowered.add(decl.name)
-  LWire(className = className, providedParams = providedParams, bindings = bindings, exposes = exposes)
+  LWire(className = className, providedParams = providedParams, bindings = bindings, exposes = decl.exposes)
 }
 
-// The JVM type of each member of `decl` with a written type, by the member's name (a `bind` by its interface's simple name): the types the
-// registered accessor signatures and the call sites use, from the typed IR's wire members, which `tirWireInits` checks its initialisers against.
-// An unannotated `val` has no entry: its field is private to the wire class and nothing outside it reads it.
-func wireMemberTypes(decl: in WireDecl, pkgName: in String, headers: in JvmHeaders): Map[String, JvmType] {
+// The JVM type each member of `decl` that a caller can see (a `@provided` argument of `bootstrap`, or the result of an accessor of an
+// exposed binding) has in the registered signature, by the member's name.  The other members are private to the wire class.
+func wireMemberTypes(decl: in TWireDecl, pkgName: in String, headers: in JvmHeaders): Map[String, JvmType] {
   val tys: Map[String, JvmType] = newMap()
   for m in decl.members {
-    val name = match m {
-      case WMProvided(n, _, _) -> n
-      case WMSingleton(n, _, _, _) -> n
-      case WMLocal(n, Some(_), _, _) -> n
-      case WMBind(iface, _, _) -> match iface.kind { case TRef(path) -> lastSegment(path); case _ -> "__bind" }
-      case _ -> ""
-    }
-    if name.length > 0 {
-      tys.add(name, jvmWireMemberSigTy(headers, pkgName, decl.name, name))
+    val isProvided = match m.kind { case TwProvided -> true; case _ -> false }
+    if isProvided or listContains(decl.exposes, m.name) {
+      tys.add(m.name, jvmWireMemberSigTy(headers, pkgName, decl.name, m.name))
     }
   }
   tys
@@ -1187,36 +1174,124 @@ func wireMemberTypes(decl: in WireDecl, pkgName: in String, headers: in JvmHeade
 // return); `lowerWire` emits a private static field per binding, a `bootstrap()`
 // that runs every binding initialiser then `putstatic`s it, and a public static
 // accessor for each `expose`d binding.  A binding initialiser may reference an
-// earlier binding by name — the shared `wireCtx` resolves such a reference to a
-// `getstatic` on the wire class so the dependency graph wires up in order.
-// Also handles WMProvided (@provided params become bootstrap() arguments stored
-// to private static fields) and WMBind (registers interface → provider mapping).
+// earlier binding by name — the typed IR's initialisers (D1444) resolve such a
+// reference to a `getstatic` on the wire class so the dependency graph wires up in order.
+// Also handles `@provided` members (they become `bootstrap()` arguments stored
+// to private static fields) and `bind` (the interface to provider mapping).
 func buildWire(
-  decl: in WireDecl,
+  decl: in TWireDecl,
   pkgName: in String,
-  caseFields: in Map[String, List[JvmCaseField]],
-  autoFfi: in AutoFfiCtx,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
-  closureAcc: in List[LClosure],
-  usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-  tir: in List[TirLower.TirUnitInput],
+  unit: in TirLower.TirUnitInput,
   tirEnv: in TirLower.TirLowerEnv,
   headers: in JvmHeaders,
 ): LWire {
   val className = pkgName + "/" + decl.name
-  if tir.count == 0 {
-    panic("internal error: wire '" + decl.name + "' reached the JVM backend with no typed IR")
-  }
-  // The typed IR's initialisers (D1444) are the only ones.  `tirWireInits` counts a wire it does not lower in the unit's census
-  // (`wireFallbacks`, with the reason), so the build ends in `J0010` naming it, as for a function (D1125, D1438); the placeholder returned
-  // for it is never written.
-  match TirLower.tirWireInits(tir[0], tirEnv, decl.name, wireMemberTypes(decl, pkgName, headers)) {
-    case Some(tw) -> wireFromTir(decl, className, tw, tir[0])
+  // `tirWireInits` counts a wire it does not lower in the unit's census (`wireFallbacks`, with the reason), so the build ends in
+  // `J0010` naming it, as for a function (D1125, D1438); the placeholder returned for it is never written.
+  match TirLower.tirWireInits(unit, tirEnv, decl.name, wireMemberTypes(decl, pkgName, headers)) {
+    case Some(tw) -> wireFromTir(decl, className, tw, unit)
     case None -> LWire(className = className, providedParams = newList(), bindings = newList(), exposes = newList())
   }
+}
+
+// A `wire` or `config` block of the file that the typed IR does not carry (it did not build) is a build error, not a class left
+// out of the jar.
+func noteMissingDecls(tir: in List[TirLower.TirUnitInput], file: in SourceFile): Unit {
+  for item in file.items {
+    match item.kind {
+      case IWire(decl) -> {
+        var found = false
+        if tir.count > 0 {
+          for w in tir[0].pkg.wires {
+            if w.name == decl.name {
+              found = true
+            }
+          }
+        }
+        if not found {
+          noteNoTirLowering(tir, "wire", decl.name)
+        }
+      }
+      case IConfig(decl) -> {
+        var found = false
+        if tir.count > 0 {
+          for c in tir[0].pkg.configs {
+            if c.name == decl.name {
+              found = true
+            }
+          }
+        }
+        if not found {
+          noteNoTirLowering(tir, "config", decl.name)
+        }
+      }
+      case _ -> ()
+    }
+  }
+}
+
+// The static-field holder class `<pkgName>/<block>` of a `config` block (D046 / docs/25-config-blocks.md), JVM parity with the
+// MSIL `.cctor` static-field path (`Msil.Codegen`/`Msil.Lowering.lowerMConfig`): `ACC_PUBLIC + ACC_SUPER` (the MSIL side
+// additionally marks its twin `sealed`, immaterial here since access is purely by `getstatic`), one `public static final` field
+// per config field, filled by a synthesised `<clinit>` that reads each field's env var and falls back to the declared default
+// (or aborts with exit code 78 for a required field).  Empty blocks emit nothing, matching `Msil.Codegen`'s guard.
+func buildConfig(decl: in TConfigDecl, pkgName: in String, headers: in JvmHeaders): List[LPackageItem] {
+  val res: List[LPackageItem] = newList()
+  if decl.fields.count == 0 {
+    return res
+  }
+  val cfgFields: List[LConfigField] = newList()
+  for cf in decl.fields {
+    val fTy = jvmConfigFieldSigTy(headers, pkgName, decl.name, cf.name)
+    val envVarName = deriveConfigEnvVarNameJvm(pkgName, decl.name, cf.name)
+    val hasDefault = match cf.dflt { case Some(_) -> true; case None -> false }
+    val defaultInsnsList: List[LInsn] = newList()
+    match cf.dflt {
+      case Some(lit) -> if not emitConfigDefaultLiteralJvm(fTy, lit, defaultInsnsList) {
+        // A silent fall-through here leaves the field at its zero-initialised value regardless of the declared default;
+        // the front-end's G0010 guard rejects these shapes before codegen (mirrors the MSIL ICE panic).
+        panic(
+          "Jvm.Codegen ICE: config default for '" + decl.name + "." + cf.name +
+            "' is not a literal of the declared type — the type checker (G0010) should have rejected this"
+        )
+      }
+      case None -> ()
+    }
+    val requiredMsg = if hasDefault {
+      ""
+    } else {
+      "error: required config field " + decl.name + "." + cf.name + " (env var " + envVarName + ") is not set"
+    }
+    val parseMsg = "error: config field " + decl.name + "." + cf.name + " (env var " + envVarName + ") is not a valid " +
+      configFieldTypeLabelJvm(cf.ty) +
+      " (G0003)"
+    val cr = configFieldRangeJvm(cf.ty)
+    cfgFields.add(
+      LConfigField(
+        name = cf.name,
+        fieldType = fTy,
+        envVarName = envVarName,
+        hasDefault = hasDefault,
+        defaultInsns = defaultInsnsList,
+        requiredErrMsg = requiredMsg,
+        parseErrMsg = parseMsg,
+        hasMin = cr.hasMin,
+        hasMax = cr.hasMax,
+        upperExclusive = cr.upperExclusive,
+        minI = cr.minI,
+        maxI = cr.maxI,
+        minF = cr.minF,
+        maxF = cr.maxF,
+        rangeErrMsg = if cr.hasMin or cr.hasMax {
+          "error: config field " + decl.name + "." + cf.name + " (env var " + envVarName + ") is outside its range " + cr.desc
+        } else {
+          ""
+        }
+      )
+    )
+  }
+  res.add(LPConfig(ns = pkgName, blockName = decl.name, fields = cfgFields))
+  res
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2405,16 +2480,6 @@ func dottedPathOfSegments(segments: in List[String]): String {
 // the synthesised `from`/`tryFrom` factories (`Jvm.Lowering.lowerDistinctType`)
 // can emit a real bounds check, and so `Jvm.Codegen.lowerMethodCall` can
 // recognise a `TypeName.from(x)` / `TypeName.tryFrom(x)` call site.
-record JvmRangeBoundVal {
-  ok: Bool
-  isFloat: Bool
-  l: Long
-  d: Double
-}
-
-// The folded bounds of a range-refined config field (#7229) — mirrors
-// `Msil.Codegen.configFieldRange`, including the range text in the G0004
-// message.
 record JvmConfigFieldRange {
   hasMin: Bool
   hasMax: Bool
@@ -2426,25 +2491,34 @@ record JvmConfigFieldRange {
   desc: String
 }
 
-func jvmRangeBoundText(b: in JvmRangeBoundVal): String {
-  if b.isFloat {
-    b.d.toString()
-  } else {
-    b.l.toString()
-  }
-}
-
 // The base type's name for a config field's G0003 message: `Int` for both
 // `Int` and `Int range 1 ..= 5`.
-func configFieldTypeLabelJvm(te: in TypeExpr): String {
-  match te.kind {
-    case TRef(path) -> if path.segments.count > 0 { path.segments[path.segments.count - 1] } else { "value" }
-    case TRefined(path, _) -> if path.segments.count > 0 { path.segments[path.segments.count - 1] } else { "value" }
+func configFieldTypeLabelJvm(ty: in Ty): String {
+  match ty {
+    case TRefined(u, _, _, _, _, _) -> configFieldTypeLabelJvm(u)
+    case TPrim(k) -> match k {
+      case TPBool -> "Bool"
+      case TPInt -> "Int"
+      case TPLong -> "Long"
+      case TPFloat -> "Float"
+      case TPDouble -> "Double"
+      case TPString -> "String"
+      case _ -> "value"
+    }
     case _ -> "value"
   }
 }
 
-func configFieldRangeJvm(te: in TypeExpr): JvmConfigFieldRange {
+// The text of a floating bound: a `Float` field's bounds were rounded to `Float`, and are written as the `Float` they are.
+func jvmFloatBoundText(under: in Ty, bound: in Double): String {
+  match under {
+    case TPrim(TPFloat) -> bound.toFloat().toString()
+    case _ -> bound.toString()
+  }
+}
+
+// The bounds of a range config field, with the text the "outside its range" message shows them as.
+func configFieldRangeJvm(ty: in Ty): JvmConfigFieldRange {
   val none = JvmConfigFieldRange(
     hasMin = false,
     hasMax = false,
@@ -2455,76 +2529,40 @@ func configFieldRangeJvm(te: in TypeExpr): JvmConfigFieldRange {
     maxF = 0.0,
     desc = ""
   )
-  match te.kind {
-    case TRefined(_, rb) -> {
-      val zero = JvmRangeBoundVal(ok = true, isFloat = false, l = 0i64, d = 0.0)
-      val (lo, hi, hasMin, hasMax, excl) = match rb {
-        case RBClosed(loE, hiE) -> (
-          foldRangeBoundJvm(loE),
-          foldRangeBoundJvm(hiE),
-          true,
-          true,
-          false
-        )
-        case RBHalfOpen(loE, hiE, _) -> (
-          foldRangeBoundJvm(loE),
-          foldRangeBoundJvm(hiE),
-          true,
-          true,
-          true
-        )
-        case RBLowerOpen(hiE) -> (zero, foldRangeBoundJvm(hiE), false, true, false)
-        case RBUpperOpen(loE) -> (foldRangeBoundJvm(loE), zero, true, false, false)
+  match ty {
+    case TRefined(under, lo, hi, hiInclusive, loF, hiF) -> {
+      val hasMin = isSome(lo) or isSome(loF)
+      val hasMax = isSome(hi) or isSome(hiF)
+      val excl = hasMax and not hiInclusive
+      val loText = match lo {
+        case Some(v) -> v.toString()
+        case None -> match loF { case Some(d) -> jvmFloatBoundText(under, d); case None -> "" }
       }
-      if not lo.ok or not hi.ok {
-        panic("Jvm.Codegen ICE: config range bound is not a literal — the type checker (G0009) should have rejected this")
+      val hiText = match hi {
+        case Some(v) -> v.toString()
+        case None -> match hiF { case Some(d) -> jvmFloatBoundText(under, d); case None -> "" }
       }
       val desc = if hasMin and hasMax {
-        "[" + jvmRangeBoundText(lo) + ", " + jvmRangeBoundText(hi) + (if excl { ")" } else { "]" })
+        "[" + loText + ", " + hiText + (if excl { ")" } else { "]" })
       } else if hasMin {
-        "(at least " + jvmRangeBoundText(lo) + ")"
+        "(at least " + loText + ")"
       } else {
-        "(at most " + jvmRangeBoundText(hi) + ")"
+        "(at most " + hiText + ")"
       }
+      val minI = match lo { case Some(v) -> v; case None -> 0i64 }
+      val maxI = match hi { case Some(v) -> v; case None -> 0i64 }
       JvmConfigFieldRange(
         hasMin = hasMin,
         hasMax = hasMax,
         upperExclusive = excl,
-        minI = lo.l,
-        maxI = hi.l,
-        minF = if lo.isFloat { lo.d } else { lo.l.toDouble() },
-        maxF = if hi.isFloat { hi.d } else { hi.l.toDouble() },
+        minI = minI,
+        maxI = maxI,
+        minF = match loF { case Some(d) -> d; case None -> minI.toDouble() },
+        maxF = match hiF { case Some(d) -> d; case None -> maxI.toDouble() },
         desc = desc
       )
     }
     case _ -> none
-  }
-}
-
-func foldRangeBoundJvm(e: in Expr): JvmRangeBoundVal {
-  val failVal = JvmRangeBoundVal(ok = false, isFloat = false, l = 0i64, d = 0.0)
-  match e.kind {
-    case ELiteral(lit) -> {
-      match lit {
-        case LInt(v, _, _) -> JvmRangeBoundVal(ok = true, isFloat = false, l = v, d = 0.0)
-        case LFloat(v, _, _) -> JvmRangeBoundVal(ok = true, isFloat = true, l = 0i64, d = v)
-        case _ -> failVal
-      }
-    }
-    case EPrefix(op, operand) -> {
-      match op {
-        case PreNeg -> {
-          val inner = foldRangeBoundJvm(operand)
-          if inner.ok {
-            JvmRangeBoundVal(ok = true, isFloat = inner.isFloat, l = 0i64 - inner.l, d = 0.0 - inner.d)
-          } else {
-            failVal
-          }
-        }
-        case _ -> failVal
-      }
-    }
-    case _ -> failVal
   }
 }
 
@@ -2631,23 +2669,21 @@ func enumClasses(headers: in JvmHeaders): Map[String, Bool] {
 // a qualified read (`Settings.port`) resolves to `getstatic <owner>/<BlockName>.<field>` (`FuncCtx.configFieldTypes`).
 // `Lyric.WireExpand` has already made every template instantiation and wire-embedded instance a top-level `IConfig`
 // item (docs/58 §12).
-pub func collectFileConfigFieldTypes(
-  file: in SourceFile,
+pub func collectTirConfigFieldTypes(
+  tir: in List[TirLower.TirUnitInput],
   owner: in String,
   headers: in JvmHeaders,
   into: in Map[String, JvmType],
 ): Unit {
-  for item in file.items {
-    match item.kind {
-      case IConfig(decl) -> {
-        for f in decl.fields {
-          val key = decl.name + "/" + f.name
-          if not into.containsKey(key) {
-            into.add(key, jvmConfigFieldSigTy(headers, owner, decl.name, f.name))
-          }
-        }
+  if tir.count == 0 {
+    return
+  }
+  for decl in tir[0].pkg.configs {
+    for f in decl.fields {
+      val key = decl.name + "/" + f.name
+      if not into.containsKey(key) {
+        into.add(key, jvmConfigFieldSigTy(headers, owner, decl.name, f.name))
       }
-      case _ -> ()
     }
   }
 }
@@ -2662,75 +2698,59 @@ func deriveConfigEnvVarNameJvm(pkgName: in String, blockName: in String, fieldNa
   Meta.configEnvVarName(pkgName.replace("/", "."), blockName, fieldName)
 }
 
-// Lower a config field's literal default expression into `insns`, pushing the
-// value in `fieldTy`'s representation (no field store — the caller assembles
-// the surrounding `putstatic`).  Mirrors `Msil.Codegen.emitConfigDefaultLiteralMsil`.
-// Returns false for any non-literal shape; the type checker's G0010 guard
+// Lower a config field's literal default into `insns`, pushing the value in
+// `fieldTy`'s representation (no field store — the caller assembles the
+// surrounding `putstatic`).  Mirrors `Msil.Codegen.emitConfigDefaultLiteralMsil`.
+// Returns false for a literal of another type; the type checker's G0010 guard
 // rejects those before codegen, so a false return here is an ICE, not a
 // diagnosable input.
-func emitConfigDefaultLiteralJvm(fieldTy: in JvmType, lit: in Literal, neg: in Bool, insns: in List[LInsn]): Bool {
+func emitConfigDefaultLiteralJvm(fieldTy: in JvmType, lit: in TLit, insns: in List[LInsn]): Bool {
   match lit {
-    case LInt(v0, _, _) -> {
-      val v = if neg { 0i64 - v0 } else { v0 }
-      match fieldTy {
-        case JInt -> {
-          insns.add(LIconst(v = v.toInt()))
-          true
-        }
-        case JLong -> {
-          insns.add(LLconst(v = v))
-          true
-        }
-        case JFloat -> {
-          insns.add(LFconst(v = v.toDouble()))
-          true
-        }
-        case JDouble -> {
-          insns.add(LDconst(v = v.toDouble()))
-          true
-        }
-        case _ -> false
+    case TLInt(v) -> match fieldTy {
+      case JInt -> {
+        insns.add(LIconst(v = v.toInt()))
+        true
       }
+      case JLong -> {
+        insns.add(LLconst(v = v))
+        true
+      }
+      case JFloat -> {
+        insns.add(LFconst(v = v.toDouble()))
+        true
+      }
+      case JDouble -> {
+        insns.add(LDconst(v = v.toDouble()))
+        true
+      }
+      case _ -> false
     }
-    case LFloat(f0, _, _) -> {
-      val fv = if neg { 0.0 - f0 } else { f0 }
-      match fieldTy {
-        case JFloat -> {
-          insns.add(LFconst(v = fv))
-          true
-        }
-        case JDouble -> {
-          insns.add(LDconst(v = fv))
-          true
-        }
-        case _ -> false
+    case TLFloat(f) -> match fieldTy {
+      case JFloat -> {
+        insns.add(LFconst(v = f))
+        true
       }
+      case JDouble -> {
+        insns.add(LDconst(v = f))
+        true
+      }
+      case _ -> false
     }
-    case LBool(bv) -> {
-      match fieldTy {
-        case JBoolean -> {
-          if neg {
-            false
-          } else {
-            insns.add(LIconst(v = if bv { 1 } else { 0 }))
-            true
-          }
-        }
-        case _ -> false
+    case TLBool(b) -> match fieldTy {
+      case JBoolean -> {
+        insns.add(LIconst(v = if b { 1 } else { 0 }))
+        true
       }
+      case _ -> false
     }
-    case LString(sv) -> {
-      match fieldTy {
-        case JRef(cls) -> {
-          if cls == "java/lang/String" and not neg {
-            insns.add(LPushString(s = sv))
-            true
-          } else {
-            false
-          }
-        }
-        case _ -> false
+    case TLString(text) -> match fieldTy {
+      case JRef(cls) -> if cls == "java/lang/String" {
+        insns.add(LPushString(s = text))
+        true
+      } else {
+        false
       }
+      case _ -> false
     }
     case _ -> false
   }
@@ -5164,7 +5184,7 @@ pub func codegenPackageWithSigs(
   // package resolves to `getstatic <pkgName>/<BlockName>.<fieldName>` — see
   // `FuncCtx.configFieldTypes`.
   val configFieldTypes: Map[String, JvmType] = newMap()
-  collectFileConfigFieldTypes(file, pkgName, headers, configFieldTypes)
+  collectTirConfigFieldTypes(tir, pkgName, headers, configFieldTypes)
   // J3 M-3: collect opaque-type class names so field reads on opaque receivers
   // route through the `$<name>()` accessor methods instead of a direct getfield.
   val opaqueTypes: Map[String, Bool] = newMap()
@@ -5699,32 +5719,8 @@ pub func codegenPackageWithSigs(
       }
       case IImpl(_) -> {
       }   // handled by pre-pass above
-      case IWire(decl) -> {
-        // J3 M-3: emit a final DI factory class via the existing
-        // `Jvm.Lowering.lowerWire` (driven from `LPWire`): one private static
-        // field per binding, a private ctor, a `bootstrap()V` that initialises
-        // the bindings in declaration order, and a public static accessor per
-        // exposed binding.
-        items.add(
-          LPWire(
-            w = buildWire(
-              decl,
-              pkgName,
-              caseFields,
-              autoFfi,
-              moduleVals,
-              configFieldTypes,
-              opaqueTypes,
-              closureAcc,
-              usedRuntimeHelpers,
-              importsStdString,
-              tir,
-              tirEnv,
-              headers
-            )
-          )
-        )
-      }
+      case IWire(_) -> {
+      }   // emitted from the typed declarations after this loop
       case IScopeKind(_) -> {
       }
       case IExtern(_) -> {
@@ -5746,106 +5742,27 @@ pub func codegenPackageWithSigs(
       }
       case IFixture(_) -> {
       }
-      case IConfig(decl) -> {
-        // #3228: `config { … }` block (D046 / docs/25-config-blocks.md) — JVM
-        // parity with the MSIL `.cctor` static-field path
-        // (`Msil.Codegen`/`Msil.Lowering.lowerMConfig`).  Emits a static-field
-        // holder class (`ACC_PUBLIC + ACC_SUPER`; the MSIL side additionally
-        // marks its twin `sealed`, immaterial here since the class is never
-        // instantiated or subclassed — access is purely via `getstatic`)
-        // named `<pkgName>/<BlockName>` with one `public static final` field
-        // per config field, populated by a synthesised `<clinit>` that reads
-        // each field's env var and falls back to the declared default (or
-        // aborts with exit code 78 for a required field).  Empty blocks emit
-        // nothing, matching `Msil.Codegen`'s guard.  Field types are the
-        // same map `collectFileConfigFieldTypes` seeded into
-        // `configFieldTypes` above, so a qualified read anywhere in the
-        // package sees the exact same JVM type as the field this emits.
-        if decl.fields.count > 0 {
-          val cfgFields: List[LConfigField] = newList()
-          var cfi = 0
-          while cfi < decl.fields.count {
-            val cf = decl.fields[cfi]
-            val fTy = jvmConfigFieldSigTy(headers, pkgName, decl.name, cf.name)
-            val envVarName = deriveConfigEnvVarNameJvm(pkgName, decl.name, cf.name)
-            val hasDefault = match cf.default { case Some(_) -> true; case None -> false }
-            val defaultInsnsList: List[LInsn] = newList()
-            if hasDefault {
-              match cf.default {
-                case Some(defExpr) -> {
-                  val lowered = match defExpr.kind {
-                    case ELiteral(lit) -> emitConfigDefaultLiteralJvm(fTy, lit, false, defaultInsnsList)
-                    case EPrefix(op, inner) -> match op {
-                      case PreNeg -> match inner.kind {
-                        case ELiteral(lit2) -> emitConfigDefaultLiteralJvm(
-                          fTy,
-                          lit2,
-                          true,
-                          defaultInsnsList
-                        )
-                        case _ -> false
-                      }
-                      case _ -> false
-                    }
-                    case _ -> false
-                  }
-                  if not lowered {
-                    // A silent fall-through here leaves the field at its
-                    // zero-initialised value regardless of the declared
-                    // default; the front-end's G0010 guard rejects these
-                    // shapes before codegen (mirrors the MSIL ICE panic).
-                    panic(
-                      "Jvm.Codegen ICE: config default for '" + decl.name + "." + cf.name +
-                        "' is not a literal of the declared type — the type checker (G0010) should have rejected this"
-                    )
-                  }
-                }
-                case None -> ()
-              }
-            }
-            val requiredMsg = if hasDefault {
-              ""
-            } else {
-              "error: required config field " + decl.name + "." + cf.name + " (env var " + envVarName + ") is not set"
-            }
-            val parseMsg = "error: config field " + decl.name + "." + cf.name + " (env var " + envVarName + ") is not a valid " +
-              configFieldTypeLabelJvm(cf.ty) +
-              " (G0003)"
-            val cr = configFieldRangeJvm(cf.ty)
-            cfgFields.add(
-              LConfigField(
-                name = cf.name,
-                fieldType = fTy,
-                envVarName = envVarName,
-                hasDefault = hasDefault,
-                defaultInsns = defaultInsnsList,
-                requiredErrMsg = requiredMsg,
-                parseErrMsg = parseMsg,
-                hasMin = cr.hasMin,
-                hasMax = cr.hasMax,
-                upperExclusive = cr.upperExclusive,
-                minI = cr.minI,
-                maxI = cr.maxI,
-                minF = cr.minF,
-                maxF = cr.maxF,
-                rangeErrMsg = if cr.hasMin or cr.hasMax {
-                  "error: config field " + decl.name + "." + cf.name + " (env var " + envVarName + ") is outside its range " + cr.desc
-                } else {
-                  ""
-                }
-              )
-            )
-            cfi = cfi + 1
-          }
-          items.add(LPConfig(ns = pkgName, blockName = decl.name, fields = cfgFields))
-        }
-      }
+      case IConfig(_) -> {
+      }   // emitted from the typed declarations after this loop
       case IAspect(_) -> {
       }
       case IError -> {
       }
     }
     i = i + 1
+  }
+
+  noteMissingDecls(tir, file)
+  if tir.count > 0 {
+    for w in tir[0].pkg.wires {
+      items.add(LPWire(w = buildWire(w, pkgName, tir[0], tirEnv, headers)))
+      drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+    }
+    for c in tir[0].pkg.configs {
+      for it in buildConfig(c, pkgName, headers) {
+        items.add(it)
+      }
+    }
   }
 
   // If there's a `main(): T` function, add a JVM-main wrapper that accepts
