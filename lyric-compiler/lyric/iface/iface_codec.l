@@ -301,10 +301,12 @@ pub func keyParamsOpen(segment: in String): Int {
 }
 
 /// Whether segment `i` of a key lists a function's parameters: not an impl's target or `$impl(..)` segment, and not a
-/// synthesised function, whose key still spells types.
+/// synthesised function whose key still spells types.  Those are `__lyric_checked_T(T)` (`Lyric.Tir.Build`'s
+/// construction checkers) and `__lyric_eq_T(T,T)` (record equality); every other function, a user's `__lyric_...` one
+/// included, is keyed by parameter count (`Lyric.Resolve.paramsKey`).
 pub func keySegmentHasParams(segments: in slice[String], i: in Int): Bool {
   val s = segments[i]
-  not Str.startsWith(s, "$impl(") and not Str.startsWith(s, "__lyric_") and
+  not Str.startsWith(s, "$impl(") and not Str.startsWith(s, "__lyric_checked_") and not Str.startsWith(s, "__lyric_eq_") and
     not (i + 1 < segments.length and Str.startsWith(segments[i + 1], "$impl("))
 }
 

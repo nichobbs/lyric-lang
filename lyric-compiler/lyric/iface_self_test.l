@@ -1723,3 +1723,10 @@ test "a checked-in format 17 interface is read through the key upgrade (D1678)" 
 test "a checked-in format 18 interface of the same source reads as the upgraded ones do (D1678)" {
   checkOldLib(18)
 }
+
+test "only the type-spelled synthesised functions keep their keys through the upgrade (D1678)" {
+  assertEqual(arityKey("P::__lyric_checked_Age(Age)"), "P::__lyric_checked_Age(Age)", "construction checker")
+  assertEqual(arityKey("P::__lyric_eq_Box(Box,Box)"), "P::__lyric_eq_Box(Box,Box)", "record equality")
+  assertEqual(arityKey("P::__lyric_mine(Int,Int)"), "P::__lyric_mine(_,_)", "a user's __lyric_ name")
+  assertEqual(arityKey("P::Box::__lyric_str_Box(Box,Int)"), "P::Box::__lyric_str_Box(_,_)", "renderer")
+}

@@ -1,0 +1,7 @@
+[package]
+name = "reject-slice-object"
+version = "0.1.0"
+[project]
+name = "RejectSliceObject"
+[project.packages]
+"App" = "app"

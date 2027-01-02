@@ -6126,16 +6126,24 @@ func checkDeclaredInit(
 func typeIsSettledInDecl(t: in Type, names: in List[String]): Bool {
   match t {
     case TySelf -> true
-    case TyUser(_, _, args) -> {
-      for a in args {
-        if not typeIsSettledInDecl(a, names) {
-          return false
-        }
-      }
-      true
-    }
+    case TyUser(_, _, args) -> typesAreSettledInDecl(args, names)
+    case TySlice(e) -> typeIsSettledInDecl(e, names)
+    case TyArray(_, e, _) -> typeIsSettledInDecl(e, names)
+    case TyNullable(inner) -> typeIsSettledInDecl(inner, names)
+    case TyTuple(elems) -> typesAreSettledInDecl(elems, names)
+    case TyFunction(ps, ret, _) -> typesAreSettledInDecl(ps, names) and typeIsSettledInDecl(ret, names)
+    case TyRefined(u, _, _, _, _) -> typeIsSettledInDecl(u, names)
     case _ -> typeIsClosedOver(t, names)
   }
+}
+
+func typesAreSettledInDecl(ts: in List[Type], names: in List[String]): Bool {
+  for t in ts {
+    if not typeIsSettledInDecl(t, names) {
+      return false
+    }
+  }
+  true
 }
 
 // `checkDeclaredInit` against a caller-supplied scope, for initialisers that
