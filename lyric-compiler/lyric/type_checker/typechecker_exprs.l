@@ -8516,15 +8516,6 @@ func recordUnsignedWidening(tbl: in SymbolTable, target: in Type, src: in Type, 
 // argument's own type) or a tuple element, and no backend widens a scalar
 // there from the operand types.  An existing container value never widens:
 // `Option[UInt]` and `Option[ULong]` stay distinct types.
-func diagnosticsHaveCode(ds: in List[Diagnostic], code: in String): Bool {
-  for d in ds {
-    if d.code == code {
-      return true
-    }
-  }
-  false
-}
-
 // True when `ds` holds an error (warnings aside).  A second, expected-typed
 // pass over a value already checked once reports into a scratch list; if that
 // pass fails, its result type may hold `TyError`, which compares equal to
@@ -8535,6 +8526,15 @@ func diagnosticsHaveError(ds: in List[Diagnostic]): Bool {
     match d.severity {
       case DiagError -> return true
       case DiagWarning -> ()
+    }
+  }
+  false
+}
+
+func diagnosticsHaveCode(ds: in List[Diagnostic], code: in String): Bool {
+  for d in ds {
+    if d.code == code {
+      return true
     }
   }
   false
